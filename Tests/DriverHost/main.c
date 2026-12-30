@@ -88,6 +88,29 @@ static void topology(void) {
     expect(2, kAudioDevicePropertyStreams, G, ids + 1, 4);
     expect(2, kAudioDevicePropertyStreams, O, ids + 1, 4);
     expect(2, kAudioDevicePropertyStreams, I, NULL, 0);
+    // HAL can report a property as present even when the scoped read fails.
+    // Exercise discovery and the actual data read on all three scopes.
+    const UInt32 scopes[] = {G, O, I};
+    const UInt32 transport = kAudioDeviceTransportTypeVirtual, zero = 0, alive = 1;
+    for (unsigned i = 0; i < sizeof scopes / sizeof scopes[0]; i++) {
+        expect(DA_DEVICE, kAudioDevicePropertyTransportType, scopes[i], &transport, sizeof transport);
+        expect(DA_DEVICE, kAudioDevicePropertyIsHidden, scopes[i], &zero, sizeof zero);
+        expect(DA_DEVICE, kAudioDevicePropertyClockDomain, scopes[i], &zero, sizeof zero);
+        expect(DA_DEVICE, kAudioDevicePropertyDeviceIsAlive, scopes[i], &alive, sizeof alive);
+        Address type = {kAudioDevicePropertyTransportType, scopes[i], 0};
+        Boolean settable = true;
+        OK((*d)->IsPropertySettable(d, DA_DEVICE, 0, &type, &settable));
+        CHECK(!settable);
+        Address model = {kAudioDevicePropertyModelUID, scopes[i], 0};
+        CFStringRef modelUID = NULL;
+        OK((*d)->GetPropertyData(d, DA_DEVICE, 0, &model, 0, NULL, sizeof modelUID, &bytes, &modelUID));
+        CHECK(bytes == sizeof modelUID && modelUID && CFEqual(modelUID, CFSTR(DA_MODEL)));
+        CFRelease(modelUID);
+    }
+    Address invalidScope = {kAudioDevicePropertyTransportType, 'bad!', 0};
+    CHECK(!(*d)->HasProperty(d, DA_DEVICE, 0, &invalidScope));
+    Address inputRate = {kAudioDevicePropertyNominalSampleRate, I, 0};
+    CHECK(!(*d)->HasProperty(d, DA_DEVICE, 0, &inputRate));
     expect(2, kAudioObjectPropertyControlList, G, ids + 2, 8);
     expect(2, kAudioObjectPropertyControlList, I, NULL, 0);
     expect(3, kAudioStreamPropertyDirection, G, &value, 4);

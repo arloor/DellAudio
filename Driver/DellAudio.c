@@ -303,20 +303,22 @@ static OSStatus describe(Driver d, ID id, const Address *a, Spec *s) {
     if (scope != GLOBAL && (id != DA_DEVICE || (scope != INPUT && scope != OUTPUT)))
         return kAudioHardwareUnknownPropertyError;
     *s = (Spec){sizeof(UInt32), false};
-    if (scope == GLOBAL)
-        switch (k) {
-        case kAudioObjectPropertyBaseClass:
-        case kAudioObjectPropertyClass:
-        case kAudioObjectPropertyOwner:
-            return noErr;
-        case kAudioObjectPropertyName:
-        case kAudioObjectPropertyManufacturer:
-            s->bytes = sizeof(CFStringRef);
-            return noErr;
-        case kAudioObjectPropertyOwnedObjects:
-            s->bytes = sizeof(ID) * (id == DA_PLUGIN ? (unsigned)visible : id == DA_DEVICE ? 3 : 0);
-            return noErr;
-        }
+    // HAL clients also query device identity and visibility on the output
+    // scope. Only the device accepts non-global scopes (checked above).
+    switch (k) {
+    case kAudioObjectPropertyBaseClass:
+    case kAudioObjectPropertyClass:
+    case kAudioObjectPropertyOwner:
+        return noErr;
+    case kAudioObjectPropertyName:
+    case kAudioObjectPropertyManufacturer:
+        s->bytes = sizeof(CFStringRef);
+        return noErr;
+    case kAudioObjectPropertyOwnedObjects:
+        s->bytes = sizeof(ID) * (id == DA_PLUGIN ? (unsigned)visible :
+                                 id == DA_DEVICE && scope != INPUT ? 3 : 0);
+        return noErr;
+    }
     if (id == DA_PLUGIN)
         switch (k) {
         case kAudioPlugInPropertyDeviceList:
@@ -330,8 +332,9 @@ static OSStatus describe(Driver d, ID id, const Address *a, Spec *s) {
         }
     if (id == DA_DEVICE) {
         switch (k) {
-        case kAudioObjectPropertyOwnedObjects:
-            s->bytes = scope == INPUT ? 0 : 3 * sizeof(ID);
+        case kAudioDevicePropertyDeviceUID:
+        case kAudioDevicePropertyModelUID:
+            s->bytes = sizeof(CFStringRef);
             return noErr;
         case kAudioDevicePropertyStreams:
             s->bytes = scope == INPUT ? 0 : sizeof(ID);
@@ -339,6 +342,12 @@ static OSStatus describe(Driver d, ID id, const Address *a, Spec *s) {
         case kAudioObjectPropertyControlList:
             s->bytes = scope == INPUT ? 0 : 2 * sizeof(ID);
             return noErr;
+        case kAudioDevicePropertyTransportType:
+        case kAudioDevicePropertyRelatedDevices:
+        case kAudioDevicePropertyClockDomain:
+        case kAudioDevicePropertyDeviceIsAlive:
+        case kAudioDevicePropertyDeviceIsRunning:
+        case kAudioDevicePropertyIsHidden:
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
         case kAudioDevicePropertyLatency:
@@ -360,16 +369,6 @@ static OSStatus describe(Driver d, ID id, const Address *a, Spec *s) {
             }
         if (scope == GLOBAL)
             switch (k) {
-            case kAudioDevicePropertyDeviceUID:
-            case kAudioDevicePropertyModelUID:
-                s->bytes = sizeof(CFStringRef);
-                return noErr;
-            case kAudioDevicePropertyTransportType:
-            case kAudioDevicePropertyRelatedDevices:
-            case kAudioDevicePropertyClockDomain:
-            case kAudioDevicePropertyDeviceIsAlive:
-            case kAudioDevicePropertyDeviceIsRunning:
-            case kAudioDevicePropertyIsHidden:
             case kAudioDevicePropertyZeroTimeStampPeriod:
                 return noErr;
             case kAudioDevicePropertyNominalSampleRate:
