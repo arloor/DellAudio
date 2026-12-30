@@ -242,19 +242,23 @@ def remove_system():
             'unrecognized system components')
     refresh(False)
 
-def change_over(prior=None):
+def change_over(prior=None,progress=None):
     # Keep the original output selected through B0 and the first GUI launch.
     owned_menu=False
+    def emit(step,detail=None):
+        if progress: progress(step,detail)
     try:
         require(target(inventory())['uid']==target(baseline())['uid'],'display binding changed')
         require(original_ok() and not processes(AGENT) and not loaded(LA),'original route unavailable')
         save(step='install-started')
+        emit('admin','请在弹出的 macOS 管理员授权窗口中确认…')
         if prior is None:
             admin.authorize(package,'install')
         else:
             admin.authorize(package,'replace',prior)
         installed()
         save(active=True,step='new-system-components')
+        emit('observe','正在重载 Core Audio 并验证虚拟声卡握手…')
         refresh(True)
         observe()
         fresh=snapshot(package)
@@ -262,6 +266,7 @@ def change_over(prior=None):
         require(original_ok() and not processes(AGENT),'post-B0 state differs')
         save(step='B0-passed')
         require(not any(os.path.lexists(p) for p in (APP,LOGIN)) and not loaded(DAILY),'login item collision')
+        emit('launch','正在安装菜单栏程序并核验启动就绪…')
         owned_menu=True
         copy_app()
         run('/bin/launchctl','bootstrap',GUI,LOGIN,timeout=12)
@@ -272,9 +277,11 @@ def change_over(prior=None):
         require(original_ok() and not processes(AGENT) and not (STATE/'lease.json').exists(),
                 'unexpected takeover during onboarding')
         save(active=True,step='menu-ready')
+        emit('done',None)
         log('PASS B0 and menu ready. Original output unchanged. Initial volume capped at 5%. Automatic takeover applies to new Dell selections when enabled.')
     except BaseException:
         save(step='recovering')
+        emit('recover','操作中断，正在自动恢复原有系统状态…')
         if (STATE/'lease.json').exists():
             raise RuntimeError('DellAudio is already enabled. Switch away from DellAudio and quit before retrying.')
         if owned_menu:
@@ -293,17 +300,17 @@ def archive_state():
     publish(STATE,path)
     print('Kept private installation record',path)
 
-def install():
+def install(progress=None):
     import removal
     base=assess()
     settings=removal.read_settings()
     for parent in (APP.parent,LOGIN.parent):
         parent.mkdir(mode=0o700,exist_ok=True)
         safe_dir(parent)
-    begin_install(base,automatic=settings['automatic'] if settings else True,settings=settings)
+    begin_install(base,automatic=settings['automatic'] if settings else True,settings=settings,progress=progress)
     if settings: removal.settings_path().unlink()
 
-def begin_install(base,prior=None,*,automatic=True,settings=None):
+def begin_install(base,prior=None,*,automatic=True,settings=None,progress=None):
     STATE.mkdir(mode=0o700)
     safe_dir(STATE)
     if not automatic:
@@ -316,7 +323,7 @@ def begin_install(base,prior=None,*,automatic=True,settings=None):
     atomic(STATE/'manifest.json',(package/'manifest.json').read_bytes())
     save(active=False,observed=False,step='original',build=manifest['build'])
     try:
-        change_over(prior)
+        change_over(prior,progress=progress)
     except BaseException:
         if journal.get('step')=='restored':
             archive_state()

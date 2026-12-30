@@ -33,6 +33,8 @@ swift=['/usr/bin/swiftc','-target','arm64-apple-macosx14.4','-O','-warnings-as-e
 for name,files in [('Inspect',['Live/Preflight.swift']),('Control',['Live/Control.swift'])]:
     run(*swift,*files,'-o',package/name)
     sign(package/name)
+run(*swift[:-1],'Tools/SetupUI.swift','-o',package/'SetupUI')
+sign(package/'SetupUI')
 loginlibs=['-framework','SystemConfiguration','-framework','CoreFoundation']
 run(*cc,'Live/Identity.c','Live/Login.c',*loginlibs,'-o',package/'Identity')
 sign(package/'Identity')

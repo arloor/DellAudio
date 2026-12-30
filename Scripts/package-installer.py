@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     run('/usr/bin/python3','-B','Scripts/package-local.py','--templates',templates)
     for f in ['Agent','Broker',*TARGETS]:
         require((templates/f).read_bytes().count(EMPTY)==1,'expected an unbound template')
-    for f in ['Inspect','Control','DellAudio.app/Contents/MacOS/DellAudio','Agent','Broker',*TARGETS]:
+    for f in ['Inspect','Control','SetupUI','DellAudio.app/Contents/MacOS/DellAudio','Agent','Broker',*TARGETS]:
         require(re.search(r'\bminos 14\.4\b',capture('/usr/bin/otool','-l',templates/f)), 'wrong deployment target: '+f)
     archive=work/'templates.zip'
     with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED) as z:

@@ -14,7 +14,7 @@ SCRIPTS={'daily.py','admin.py','local_common.py','removal.py','uninstall_ui.py'}
 HELPER='Contents/Helpers/Uninstall.app/Contents/'
 APP_FILES={'Contents/Info.plist','Contents/MacOS/DellAudio','Contents/Resources/DellAudio.icns',
            'Contents/_CodeSignature/CodeResources','Contents/Helpers/Inspect',
-           HELPER+'Info.plist',HELPER+'MacOS/Uninstall',HELPER+'_CodeSignature/CodeResources',
+           HELPER+'Info.plist',HELPER+'MacOS/Uninstall',HELPER+'Helpers/SetupUI',HELPER+'_CodeSignature/CodeResources',
            *(HELPER+'Resources/'+n for n in LICENSES|SCRIPTS)}
 INSTALLER_FILES={'Contents/Info.plist','Contents/MacOS/Installer','Contents/_CodeSignature/CodeResources',
                  'Contents/Resources/DellAudio.icns',*('Contents/Resources/'+n for n in LICENSES)}
@@ -251,9 +251,12 @@ def check_menu(m):
     require(not d.processes(d.EXECUTABLE) and not d.processes(d.AGENT) and not d.loaded(LA),'请先退出 DellAudio 并停止转发')
 
 
-def uninstall(keep=False,tools=None,legacy=None):
+def uninstall(keep=False,tools=None,legacy=None,progress=None):
+    def emit(step,detail=None):
+        if progress: progress(step,detail)
     d.safe_dir(d.STATE.parent)
     with locked(d.STATE,controller=True):
+        emit('verify','正在核对安装清单、系统回执与音频状态…')
         r=record(d.STATE)
         transaction=json.loads(d.private_file(d.JOURNAL))
         require(transaction['build']==r['build'] and transaction['step']=='menu-ready','安装或升级尚未完成')
@@ -280,6 +283,7 @@ def uninstall(keep=False,tools=None,legacy=None):
             receipt=d.HELP/'receipt'
             require(d.receipt_matches(receipt,r['receipt']),'系统回执不匹配，未移除任何组件')
             atomic(pending,dict(receipt=r['receipt']))
+            emit('admin','请在弹出的 macOS 管理员授权窗口中确认移除驱动与系统服务…')
             try:
                 d.admin.authorize(d.STATE,'retire')
             except BaseException:
@@ -291,12 +295,14 @@ def uninstall(keep=False,tools=None,legacy=None):
                     '找不到匹配的系统组件或卸载断点')
         # Never repeat elevation once removal committed. Keep the original app,
         # login item and records in place until the audio service has recovered.
+        emit('recover','正在等待 Core Audio 与原有音频设备恢复…')
         require(system_absent(),'系统组件仍有残留，未清除用户记录')
         stage_prefix='.'+LABEL+'-'+r['receipt'][:20]+'.'
         for item in d.HELP.parent.iterdir():
             require(not item.name.startswith(stage_prefix),'系统暂存尚未清除，请检查：'+str(item))
         require(d.until(lambda: audio_ready(before),28),
                 '系统组件已移除，但虚拟设备、原输出或音量未恢复。请核对声音设置，必要时重启后重试。')
+        emit('cleanup','正在清理登录项、应用与本地数据…')
         check_menu(m)
         if d.loaded(DAILY): d.run('/bin/launchctl','bootout',GUI+'/'+DAILY,timeout=15)
         require(d.until(lambda:not d.loaded(DAILY) and not d.processes(d.EXECUTABLE),6),'菜单仍在运行')

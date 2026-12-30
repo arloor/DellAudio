@@ -101,8 +101,8 @@ func drawWarningBadge(at origin: CGPoint) {
 }
 
 func drawDropSlot(center: CGPoint) {
-    let slotW: CGFloat = 152
-    let slotH: CGFloat = 166
+    let slotW: CGFloat = 156
+    let slotH: CGFloat = 156
     let rect = CGRect(
         x: center.x - slotW / 2.0,
         y: center.y - slotH / 2.0,
@@ -110,9 +110,16 @@ func drawDropSlot(center: CGPoint) {
         height: slotH
     )
     let path = NSBezierPath(roundedRect: rect, xRadius: 24, yRadius: 24)
-    srgb(255, 255, 255, 0.65).setFill()
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = srgb(15, 23, 42, 0.05)
+    shadow.shadowBlurRadius = 10
+    shadow.shadowOffset = NSSize(width: 0, height: -2)
+    shadow.set()
+    srgb(255, 255, 255, 0.78).setFill()
     path.fill()
-    srgb(148, 163, 184, 0.24).setStroke()
+    NSGraphicsContext.restoreGraphicsState()
+    srgb(148, 163, 184, 0.28).setStroke()
     path.lineWidth = 1.0
     path.stroke()
 }
@@ -160,10 +167,21 @@ func render(scale: Int, to path: String) throws {
     srgb(255, 255, 255, 0.9).setFill()
     NSBezierPath(rect: CGRect(x: 0, y: 0, width: canvasWidth, height: 1)).fill()
 
-    drawDropSlot(center: CGPoint(x: 330, y: 114))
+    drawDropSlot(center: CGPoint(x: 330, y: 102))
+
+    // Clear hint directly below the icon slot so users know to double-click instead of dragging.
+    let hintStr = NSAttributedString(
+        string: "双击运行安装向导 · 支持全新安装、升级与卸载（无需拖放）",
+        attributes: [
+            .font: font(size: 12.5, weight: .medium),
+            .foregroundColor: srgb(71, 85, 105),
+        ]
+    )
+    let hintSize = hintStr.size()
+    hintStr.draw(at: CGPoint(x: (canvasWidth - hintSize.width) / 2.0, y: 194))
 
     // 3. Lower prominent first-launch guidance card.
-    let cardRect = CGRect(x: 32, y: 232, width: canvasWidth - 64, height: 156)
+    let cardRect = CGRect(x: 32, y: 230, width: canvasWidth - 64, height: 158)
     let cardPath = NSBezierPath(roundedRect: cardRect, xRadius: 14, yRadius: 14)
 
     NSGraphicsContext.saveGraphicsState()
@@ -239,7 +257,7 @@ func render(scale: Int, to path: String) throws {
     // Subtle footer note.
     let footerY = step2Y + 33
     let footer = NSAttributedString(
-        string: "安装器会自动绑定显示器并清理应用隔离属性。升级前请切换输出并退出 DellAudio。",
+        string: "向导会自动检测显示器与音频输出并清理隔离属性，无需提前手动退出旧版。",
         attributes: [
             .font: font(size: 11.5, weight: .regular),
             .foregroundColor: srgb(100, 116, 139),

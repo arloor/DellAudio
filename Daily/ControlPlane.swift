@@ -34,17 +34,45 @@ final class ControlPlane {
         try ensure(after.link == link && after.available, "输出已变化，自动接管未完成")
     }
 
-    // Only this serial executor writes sOut. Never issue an outstanding
-    // delayed "enable" that could run after a new mute or route event.
-    func notifications(link: Link, level: Level) throws {
+    // The display may already be gone, so this path must not require a Link.
+    // Only a managed route can reclaim a system-selected fallback.
+    func parkManagedAlerts(session: UInt32) throws {
         let snap = hal.inventory()
-        let s = scene(snap, login: hal.login())
+        try ensure(session != 0 && hal.login() == session && snap.dOut == virtualUID,
+                   "提示音回收前媒体设备或登录会话已改变")
+        guard let v = snap.unique(virtualUID), v.isDriver else {
+            throw DailyFailure.reason("提示音未受控，虚拟设备不可用")
+        }
+        if snap.sOut != virtualUID {
+            try hal.write(object: systemID, uid: virtualUID, key: systemKey, scope: global,
+                          bits: v.id, recoveringAlerts: session)
+            try readback { self.hal.inventory().sOut == virtualUID }
+        }
+        directSession = nil
+    }
+
+    // Only this serial executor writes sOut. Recover through the virtual device
+    // before considering direct output; recheck the binding and mute afterwards.
+    func notifications(link: Link, level: Level) throws {
+        var s = current()
         try ensure(s.link == link && s.routed && s.available, "提示音未受控，设备已改变")
         if level.quiet || s.controls?.quiet != false {
-            try retractNotifications()
+            try parkManagedAlerts(session: link.session)
             return
         }
-        if s.direct || s.alerts != .virtual { return }
+        if s.alerts == .display {
+            // Adopt the already selected physical endpoint without bouncing
+            // through the virtual device or interrupting an alert.
+            directSession = link.session
+            return
+        }
+        if s.alerts != .virtual {
+            try parkManagedAlerts(session: link.session)
+            s = current()
+            try ensure(s.available && s.link == link, "提示音未受控，设备已改变")
+            if s.controls?.quiet != false { return }
+        }
+        try ensure(s.alerts == .virtual, "提示音回收后路由再次改变")
         try ensure(s.controls == level, "提示音切换前音量已变化")
         directSession = link.session
         do {
@@ -65,8 +93,8 @@ final class ControlPlane {
         }
     }
 
-    // Only a switch-off in the menu may reclaim a display selected outside
-    // DellAudio. Automatic mute/stop always requires an owned directSession.
+    // Outside managed recovery, only retract our own direct route or an
+    // explicitly confirmed menu change. Never follow a switch to other media.
     func retractNotifications(manual link: Link? = nil) throws {
         guard let session = directSession ?? link?.session else { return }
         let snap = hal.inventory()
@@ -88,6 +116,36 @@ final class ControlPlane {
             directSession = nil
         } catch {
             throw DailyFailure.reason("提示音未受控，请检查系统提示音输出")
+        }
+    }
+
+    // Explicit user choice from the menu: route macOS system alerts to any live
+    // output device (DellAudio virtual, bound Dell direct, or another speaker/headset).
+    // Never touches the media default output, microphone, or any device's volume.
+    func selectAlertDevice(_ uid: String) throws {
+        let snap = hal.inventory()
+        guard hal.login() != 0, !uid.isEmpty, let dest = snap.unique(uid) else {
+            throw DailyFailure.reason("所选提示音设备不可用，请重试")
+        }
+        if uid == virtualUID {
+            try ensure(dest.isDriver, "DellAudio 虚拟设备尚未就绪")
+        }
+        if snap.sOut == uid {
+            if uid != base.targetUID { directSession = nil }
+            return
+        }
+        try hal.write(object: systemID, uid: uid, key: systemKey, scope: global, bits: dest.id, explicitAlert: true)
+        try readback { self.hal.inventory().sOut == uid }
+        if uid != base.targetUID { directSession = nil }
+    }
+
+    // Release managed direct protection while keeping the alert route on the
+    // physical Dell display (unmanaged direct, equivalent to macOS Sound Settings).
+    func releaseManagedDirect() throws {
+        let snap = hal.inventory()
+        directSession = nil
+        if snap.sOut == virtualUID {
+            try selectAlertDevice(base.targetUID)
         }
     }
 

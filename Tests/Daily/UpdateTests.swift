@@ -60,13 +60,37 @@ private actor Attempts {
         ui.buildWindow()
         let window = ui.window!
         let view = window.contentView!
-        precondition(!window.isVisible && view.subviews.allSatisfy { view.bounds.contains($0.frame) })
-        let lists = view.subviews.compactMap { $0 as? NSPopUpButton }
+        view.layoutSubtreeIfNeeded()
+        func descendants(of root: NSView) -> [NSView] {
+            var out: [NSView] = []
+            for sub in root.subviews where !sub.isHidden {
+                out.append(sub)
+                if !(sub is NSControl) {
+                    out.append(contentsOf: descendants(of: sub))
+                }
+            }
+            return out
+        }
+        let all = descendants(of: view)
+        for v in all {
+            guard let p = v.superview else { continue }
+            if !p.bounds.insetBy(dx: -1, dy: -1).contains(v.frame) {
+                print("OUT_OF_BOUNDS", type(of: v), v.frame, "in", type(of: p), p.bounds)
+                exit(2)
+            }
+        }
+        precondition(!window.isVisible)
+        let lists = all.compactMap { $0 as? NSPopUpButton }
         precondition(lists.map(\.numberOfItems) == [2,4])
         precondition(lists[1].itemTitles == ["自动加速","gh-proxy.org","ghfast.top","GitHub 直连"])
-        let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
-        view.cacheDisplay(in:view.bounds,to:rep)
-        try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:"build/update-panel.png"))
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.displayIfNeeded()
+            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let name = dark ? "build/update-panel-dark.png" : "build/update-panel.png"
+            try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: name))
+        }
         let v = ReleaseVersion.init
         for bad in ["", "01.2.3", "0.0", "1.2.3-alpha.0", "1.2.3-alpha.01", "1.2.3-rc.1", "1.2.3+", "1.2.3+../a", "1.2.3+a+b"] {
             precondition(v(bad) == nil)

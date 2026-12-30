@@ -65,7 +65,8 @@ final class Hardware {
         return try! JSONDecoder().decode(Inventory.self, from: raw)
     }
     func write(object: UInt32, uid: String, key: UInt32, scope: UInt32, bits: UInt32,
-               takingOver link: Link? = nil) throws {
+               takingOver link: Link? = nil, explicitAlert: Bool = false,
+               recoveringAlerts session: UInt32? = nil) throws {
         if let link {
             precondition(key == defaultKey && uid == virtualUID && dOut == dell &&
                          inventory().scene(sample, login: user).link == link)
@@ -73,6 +74,17 @@ final class Hardware {
             if ignoreTakeover { return }
         }
         guard reject != key else { throw DailyFailure.reason("simulated failure") }
+        if let session {
+            precondition(session != 0 && session == user && !explicitAlert && object == systemID &&
+                         key == systemKey && uid == virtualUID && bits == driver && dOut == virtualUID)
+        }
+        if explicitAlert {
+            precondition(user != 0 && object == systemID && scope == global && key == systemKey && uid != mic)
+            precondition(inventory().unique(uid)?.id == bits)
+            writes.append("\(uid).\(key)")
+            sOut = uid
+            return
+        }
         precondition(user != 0 && uid != speaker && uid != phones && uid != mic)
         writes.append("\(uid).\(key)")
         if object == systemID {

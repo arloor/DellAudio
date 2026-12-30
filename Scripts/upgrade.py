@@ -57,13 +57,13 @@ def inspect(prior):
     require(sha(prior/'manifest.json')==(HELP/'receipt').read_text(),'previous receipt changed')
     return sample
 
-def replace(prior,base):
+def replace(prior,base,progress=None):
     from removal import locked
     with locked(STATE):
         require(not os.path.lexists(STATE/'removal.json'),'卸载尚未完成，请先重试卸载')
-        _replace(prior,base)
+        _replace(prior,base,progress=progress)
 
-def _replace(prior,base):
+def _replace(prior,base,progress=None):
     environment(base)
     require(not processes(d.EXECUTABLE) and not processes(d.AGENT),'quit DellAudio first')
     if (STATE/'lease.json').exists():
@@ -91,7 +91,7 @@ def _replace(prior,base):
             backup=folder/original.name
             d.publish(original,backup)
             moved.append((original,backup))
-        d.begin_install(base,prior,automatic=automatic)
+        d.begin_install(base,prior,automatic=automatic,progress=progress)
     except BaseException:
         if len(moved)==3 and STATE.exists():
             require(not (STATE/'lease.json').exists() and not loaded(DAILY) and not processes(d.AGENT)

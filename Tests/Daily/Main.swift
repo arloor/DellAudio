@@ -110,8 +110,11 @@ private func safetyCases() throws {
     let good = p.current()
     try p.prepare(good,link:good.link!)
     precondition(p.current().routed && h.v == .safe && h.sOut == phones)
-    h.sOut = virtualUID
+    requireError { try p.parkManagedAlerts(session: h.user + 1) }
     h.dOut = phones
+    requireError { try p.parkManagedAlerts(session: h.user) }
+    precondition(h.sOut == phones)
+    h.sOut = virtualUID
     h.v = Level(scalar: 0.25, muted: false)
     try p.restoreDisplay()
     precondition(h.dOut == phones && h.sOut == dell && h.v == .safe)
@@ -305,6 +308,80 @@ private func stateCases(_ dir: URL) throws {
     print("PASS 1000 controls, dirty shutdown mute, zero unmuted, invalid state, login item enable/disable, tampered file and symlink refusal")
 }
 
+private func managedAlertCases(_ root: URL) throws {
+    for initial in [dell, virtualUID] {
+        let dir = root.appendingPathComponent(initial)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        try writePrivate(JSONEncoder().encode(["step":"menu-ready", "build":sample.build]),
+                         to: dir.appendingPathComponent("transaction.json"))
+        let q = DispatchQueue(label: "managed-alerts")
+        let h = Hardware()
+        h.sOut = initial
+        let engine = Renderer(h)
+        let c = Controller(queue: q, lock: try SessionLock(directory: dir), plane: ControlPlane(sample, h),
+                           renderer: engine, ledger: try Ledger(directory: dir, build: sample.build),
+                           loginItem: LoginItem(directory: dir, executable: dir.appendingPathComponent("controller")))
+        var state = MenuState()
+        c.display = { state = $0 }
+        func change(_ update: () -> Void) {
+            q.sync { update(); h.changed?(.topology) }
+        }
+        func wait(_ stage: Stage) {
+            for _ in 0..<150 {
+                if q.sync(execute: { state.stage == stage }) { return }
+                usleep(20_000)
+            }
+            fatalError("managed alerts expected \(stage), got \(state.stage): \(state.detail)")
+        }
+        c.begin()
+        q.sync { precondition(h.writes.isEmpty) }
+        change { h.dOut = initial }
+        wait(.live)
+        q.sync {
+            precondition(state.bypass && h.sOut == dell && h.dOut == virtualUID)
+            precondition(h.takeoverAttempts == (initial == dell ? 1 : 0))
+            let alertWrites = h.writes.filter { $0.hasSuffix(".\(systemKey)") }
+            precondition(alertWrites.count == (initial == dell ? 0 : 1))
+        }
+        // sOut changes before the display is gone, then again after detach.
+        change { h.sOut = speaker }
+        q.sync { precondition(state.bypass && h.sOut == dell && engine.starts == 1) }
+        change { h.device = 0; h.sOut = "" }
+        wait(.waiting)
+        q.sync { precondition(h.sOut == virtualUID && h.v == .safe && !engine.isRunning) }
+        change { h.sOut = phones }
+        q.sync { precondition(h.sOut == virtualUID && state.bypass && state.alertsVirtual) }
+        change { h.device = 123; h.rate = 44100 }
+        q.sync { precondition(h.sOut == virtualUID && !engine.isRunning) }
+        change { h.rate = 48000; h.dOut = dell }
+        wait(.live)
+        q.sync { precondition(h.sOut == dell && h.dOut == virtualUID && state.bypass) }
+        c.send(.toggleMute)
+        change { h.device = 0; h.sOut = speaker }
+        wait(.waiting)
+        q.sync { precondition(h.sOut == virtualUID && h.v == .safe) }
+        change { h.device = 124 }
+        wait(.muted)
+        change { h.sOut = speaker }
+        q.sync { precondition(h.sOut == virtualUID && state.bypass && h.v.muted) }
+        c.send(.toggleMute)
+        q.sync { precondition(h.sOut == dell && state.bypass) }
+        change { h.device = 0; h.sOut = speaker; h.reject = systemKey }
+        q.sync { precondition(h.sOut == speaker && !engine.isRunning); h.reject = nil }
+        wait(.waiting)
+        q.sync { precondition(h.sOut == virtualUID && state.bypass) }
+        change { h.device = 125 }
+        wait(.live)
+        q.sync { precondition(h.sOut == dell && state.bypass) }
+        change { h.dOut = phones; h.sOut = phones }
+        wait(.other)
+        q.sync { precondition(h.sOut == phones && h.dOut == phones && !engine.isRunning) }
+        c.send(.exit)
+        q.sync {}
+    }
+    print("PASS managed defaults, early/late fallback, offline retry, muted reconnect, display takeover and media handoff")
+}
+
 @main struct OfflineSession {
     static func main() throws {
         umask(0o077)
@@ -316,6 +393,7 @@ private func stateCases(_ dir: URL) throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try stateCases(folder)
         try takeoverCases(folder.appendingPathComponent("takeover"))
+        try managedAlertCases(folder)
         let initial = folder.appendingPathComponent("initial-level.json")
         for value in [Level(scalar: 0.025, muted: true), Level(scalar: 0.9, muted: false)] {
             try writePrivate(JSONEncoder().encode(value), to: initial)
@@ -424,9 +502,11 @@ private func stateCases(_ dir: URL) throws {
         precondition(!h.v.muted && h.sOut == dell && h.dOut == virtualUID && engine.isRunning)
         q.sync { h.sOut = virtualUID }
         c.post(.topology)
+        q.sync { precondition(status.bypass && h.sOut == dell && engine.isRunning) }
+        c.send(.selectAlertDevice(virtualUID))
         q.sync {}
         precondition(!status.bypass && h.sOut == virtualUID && engine.isRunning)
-        print("PASS 24 mute, zero, unmute and system control cycles, fast toggles and manual alert override")
+        print("PASS 24 mute, zero, unmute and system control cycles, fast toggles and explicit menu override")
         c.send(.level(0.625))
         q.sync { h.device = 55; h.v = Level(scalar:1, muted:false) }
         c.post(.topology)
@@ -540,7 +620,7 @@ private func stateCases(_ dir: URL) throws {
         q.sync { h.dOut = virtualUID; h.sOut = virtualUID }
         c.post(.topology)
         wait(.live)
-        precondition(h.v.scalar == 0.7)
+        precondition(h.v.scalar == 0.7 && h.sOut == virtualUID && !status.bypass)
         c.send(.startup(false))
         wait(.held)
         precondition(!status.startup && !engine.isRunning && h.dOut == virtualUID && h.v == .safe)
@@ -574,9 +654,39 @@ private func stateCases(_ dir: URL) throws {
         c.send(.bypass(true))
         q.sync { h.sOut = phones }
         c.post(.topology)
+        q.sync { precondition(h.sOut == dell && status.bypass && engine.isRunning) }
+        c.send(.selectAlertDevice(phones))
         q.sync {
             precondition(h.sOut == phones && !status.bypass && !status.alertsVirtual && engine.isRunning)
-            precondition(status.alertDescription.contains("Headphones") && !status.canChangeAlerts)
+            precondition(status.alertDescription.contains("Headphones") && status.canChangeAlerts)
+            precondition(status.alertDevices.map(\.uid).contains(phones) && status.alertDevices.map(\.uid).contains(speaker))
+        }
+        // Explicit user switch from UI picker: non-Dell speaker -> DellAudio takeover -> Dell direct -> non-Dell headphones
+        let mediaStarts = engine.starts
+        c.send(.selectAlertDevice(speaker))
+        q.sync {
+            precondition(h.sOut == speaker && status.alerts == .foreign && !status.bypass && engine.isRunning && engine.starts == mediaStarts)
+        }
+        c.send(.selectAlertDevice(virtualUID))
+        q.sync {
+            precondition(h.sOut == virtualUID && status.alertsVirtual && !status.bypass && engine.isRunning && engine.starts == mediaStarts)
+        }
+        c.send(.selectAlertDevice(dell))
+        q.sync {
+            precondition(h.sOut == dell && status.bypass && status.alerts == .display && engine.isRunning && engine.starts == mediaStarts)
+        }
+        // Toggle managed direct off -> stays on physical Dell (unmanaged); toggle back on -> adopts under mute guard
+        c.send(.managedDirect(false))
+        q.sync {
+            precondition(h.sOut == dell && !status.bypass && status.alerts == .display && status.alertDescription.contains("未受管直通"))
+        }
+        c.send(.managedDirect(true))
+        q.sync {
+            precondition(h.sOut == dell && status.bypass && status.alerts == .display && status.alertDescription.contains("受管直通"))
+        }
+        c.send(.selectAlertDevice(phones))
+        q.sync {
+            precondition(h.sOut == phones && status.alerts == .foreign && !status.bypass && engine.isRunning && engine.starts == mediaStarts)
             h.sOut = virtualUID
         }
         c.post(.topology)
@@ -584,7 +694,8 @@ private func stateCases(_ dir: URL) throws {
         q.sync { h.device=0; h.sOut=speaker }
         c.post(.topology)
         wait(.waiting)
-        c.send(.bypass(false))
+        q.sync { precondition(h.sOut == virtualUID && status.bypass && h.v == .safe) }
+        c.send(.selectAlertDevice(speaker))
         q.sync {}
         precondition(!status.bypass && h.sOut == speaker)
         q.sync { h.device=95 }

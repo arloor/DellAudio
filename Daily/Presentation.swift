@@ -12,6 +12,12 @@ enum Stage: String, Equatable {
     case off = "未连接"
     case error = "需要检查"
 }
+struct AlertDevice: Equatable {
+    let uid: String
+    let name: String
+    let kind: Destination
+}
+
 struct MenuState: Equatable {
     var stage: Stage = .working
     var detail = "正在检查当前输出设备"
@@ -22,25 +28,30 @@ struct MenuState: Equatable {
     var usesVirtual = false
     var mediaReady = false
     var alerts: Destination = .unknown
+    var alertUID = ""
     var alertName = ""
+    var alertDevices: [AlertDevice] = []
     var alertsVirtual: Bool { alerts == .virtual }
-    // A display selected in macOS is direct, but is not ours to retract on mute.
+    // Physical direct output can be either managed or independent.
     var directOn: Bool { alerts == .display || (alertsVirtual && bypass) }
+    var isDellDirectMode: Bool { directOn }
+    var managedDirectOn: Bool { bypass }
+    var canToggleManagedDirect: Bool {
+        !unavailable && active && isDellDirectMode && ![.working, .inactive].contains(stage)
+    }
     var canChangeAlerts: Bool {
-        !unavailable && stage != .working && stage != .inactive &&
-        ((active && (alertsVirtual || alerts == .display)) || (bypass && alertsVirtual && !first))
+        !unavailable && stage != .working && stage != .inactive && !alertDevices.isEmpty
     }
     var alertDescription: String {
         switch alerts {
         case .display:
-            return (alertName.isEmpty ? "戴尔显示器" : alertName) +
-                (bypass ? " · 直通，跟随静音" : " · 直出，不跟随静音")
+            return bypass ? "受管直通 · 跟随媒体静音" : "未受管直通（系统设置）· 不跟随静音"
         case .virtual:
-            if bypass && !active { return "DellAudio · 转发恢复后按音量直通" }
-            if bypass && level.quiet { return "DellAudio · 恢复音量后直通" }
-            return active ? "DellAudio · 跟随媒体音量" : "DellAudio · 未转发"
+            if bypass && !active { return "受管直通 · 转发恢复后生效" }
+            if bypass && level.quiet { return "受管直通 · 已随媒体静音，恢复音量后直通" }
+            return active ? "已由 DellAudio 接管 · 跟随媒体音量与静音" : "已由 DellAudio 接管 · 当前未转发"
         case .foreign:
-            return "独立输出 · " + (alertName.isEmpty ? "其他设备" : alertName)
+            return "独立直通 · " + (alertName.isEmpty ? "其他设备" : alertName) + " · 播放完整"
         case .unknown:
             return "暂时无法识别提示音输出"
         }
@@ -74,7 +85,7 @@ struct MenuState: Equatable {
         "DellAudio · " + stage.rawValue + (active ? " · \(percentage)" : "")
     }
 }
-enum UserAction {
+enum UserAction: Equatable {
     case resume
     case pause
     case toggleMute
@@ -82,6 +93,8 @@ enum UserAction {
     case startup(Bool)
     case automatic(Bool)
     case bypass(Bool)
+    case managedDirect(Bool)
+    case selectAlertDevice(String)
     case directReturn
     case refresh
     case exit

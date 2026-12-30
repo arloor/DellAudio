@@ -105,13 +105,28 @@ struct UpdatePackage {
     }
 }
 
-private final class DownloadLimit: NSObject, URLSessionDownloadDelegate {
+private final class DownloadLimit: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let size: Int
-    init(_ size: Int) { self.size = size }
+    let onBytes: (@Sendable (Int64, Int64) -> Void)?
+    private var lastReport: Double = 0
+    init(_ size: Int, onBytes: (@Sendable (Int64, Int64) -> Void)? = nil) {
+        self.size = size
+        self.onBytes = onBytes
+    }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData n: Int64,
                     totalBytesWritten written: Int64, totalBytesExpectedToWrite expected: Int64) {
-        if written > size || expected > size { downloadTask.cancel() }
+        if written > size || expected > size {
+            downloadTask.cancel()
+            return
+        }
+        guard let onBytes else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let total = expected > 0 ? expected : Int64(size)
+        if now - lastReport >= 0.08 || written >= total {
+            lastReport = now
+            onBytes(written, total)
+        }
     }
 }
 
@@ -157,7 +172,8 @@ actor UpdateFeed {
         return directory.appendingPathComponent("update.zip")
     }
     func download(_ package: UpdatePackage, via route: DownloadRoute,
-                  progress: @Sendable (DownloadRoute) async -> Void) async throws {
+                  progress: @Sendable (DownloadRoute) async -> Void,
+                  bytes: (@Sendable (DownloadRoute, Int64, Int64) -> Void)? = nil) async throws {
         let file = try cache()
         if (try? package.verify(file)) != nil { return }
         var failure = ""
@@ -165,8 +181,11 @@ actor UpdateFeed {
             try Task.checkCancellation()
             await progress(attempt)
             do {
+                let delegate = DownloadLimit(package.size) { written, total in
+                    bytes?(attempt, written, total)
+                }
                 let (tmp, response) = try await session.download(for: URLRequest(url: package.url(attempt)),
-                                                                delegate: DownloadLimit(package.size))
+                                                                delegate: delegate)
                 defer { try? FileManager.default.removeItem(at: tmp) }
                 try check(response)
                 try package.verify(tmp)

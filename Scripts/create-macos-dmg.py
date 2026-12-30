@@ -23,7 +23,7 @@ WINDOW_ORIGIN_Y = 140
 
 ICON_SIZE = 112.0
 TEXT_SIZE = 13.0
-APP_ICON_POS = (330, 102)
+APP_ICON_POS = (330, 92)
 
 MAC_EPOCH_DELTA = 2082844800  # seconds between 1904-01-01 and 1970-01-01
 
@@ -240,7 +240,8 @@ def create_dmg(app_path: Path, vol_name: str, output_dmg: Path, script_dir: Path
 
         rw_dmg = work_dir / "rw.dmg"
         # HFS+ guarantees universal Finder Alias v2 + custom DMG layout compatibility.
-        run([
+        # Retry briefly if Spotlight / mds momentarily holds the freshly staged directory.
+        create_cmd = [
             "/usr/bin/hdiutil",
             "create",
             "-fs",
@@ -253,7 +254,14 @@ def create_dmg(app_path: Path, vol_name: str, output_dmg: Path, script_dir: Path
             "-format",
             "UDRW",
             str(rw_dmg),
-        ])
+        ]
+        for attempt in range(4):
+            res = run(create_cmd, check=False)
+            if res.returncode == 0:
+                break
+            if attempt == 3:
+                run(create_cmd, check=True)
+            time.sleep(1.5)
 
         attach = run(
             [

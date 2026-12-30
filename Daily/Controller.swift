@@ -26,6 +26,9 @@ final class Controller {
     var finished: (() -> Void)?
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private var validStore: Bool
+    private var chooseInitialAlerts: Bool
+    private var alertCorrections = [Double]()
+    private var alertFailures = 0
     init(queue: DispatchQueue, lock: SessionLock, plane: ControlPlane, renderer: Renderer,
          ledger: Ledger, loginItem: LoginItem) {
         self.lock = lock
@@ -36,6 +39,7 @@ final class Controller {
         self.loginItem = loginItem
         storage = StateStore(directory: ledger.directory)
         let fresh = !ledger.value.approved && storage.isMissing
+        chooseInitialAlerts = fresh
         let record = storage.load()
         let valid = record?.targetUID == plane.base.targetUID &&
                     record?.valid == true && ledger.value.approved
@@ -87,23 +91,65 @@ final class Controller {
         publish(state, info)
     }
 
-    private func updateRoutes(_ scene: Scene) {
+    private func updateRoutes(_ scene: Scene, snap: Inventory? = nil) {
         snapshot.usesVirtual = scene.routed || scene.alerts == .virtual
         snapshot.alerts = scene.alerts
         snapshot.alertName = scene.alertName
+        let inv = snap ?? plane.hal.inventory()
+        snapshot.alertUID = inv.sOut
+        var items: [AlertDevice] = []
+        var seen = Set<String>()
+        for dev in inv.devices where dev.alive && dev.streams > 0 && !dev.uid.isEmpty && !seen.contains(dev.uid) {
+            seen.insert(dev.uid)
+            let kind: Destination
+            let title: String
+            if dev.uid == virtualUID {
+                guard dev.isDriver else { continue }
+                kind = .virtual
+                title = "\(Build.targetName) (DellAudio)"
+            } else if dev.uid == plane.base.targetUID {
+                kind = .display
+                title = dev.name.isEmpty ? Build.targetName : dev.name
+            } else {
+                kind = .foreign
+                title = dev.name.isEmpty ? dev.uid : dev.name
+            }
+            items.append(AlertDevice(uid: dev.uid, name: title, kind: kind))
+        }
+        let rank: (Destination) -> Int = { kind in
+            switch kind {
+            case .virtual: return 0
+            case .display: return 1
+            default: return 2
+            }
+        }
+        items.sort { lhs, rhs in
+            let lr = rank(lhs.kind), rr = rank(rhs.kind)
+            return lr != rr ? lr < rr : lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        snapshot.alertDevices = items
     }
 
     private func syncNotifications(_ link: Link) throws {
         guard !saved.strict else { return }
-        let scene = plane.current()
-        updateRoutes(scene)
-        if !scene.direct && (plane.directSession != nil || scene.alerts != .virtual) {
-            saved.strict = true
-            try plane.retractNotifications()
-            return
-        }
         try plane.notifications(link: link, level: saved.level)
-        if scene.direct != (plane.directSession != nil) { updateRoutes(plane.current()) }
+        updateRoutes(plane.current())
+    }
+
+    // HAL cannot tell automatic fallback from a change in System Settings.
+    // Only a DellAudio menu choice releases managed routing. Bound retries so
+    // a disappearing endpoint or another audio manager can't spin the queue.
+    private func recoverAlerts(_ scene: Scene, forwarding: Bool) throws {
+        let at = now
+        alertCorrections.removeAll { at - $0 >= 3 }
+        try ensure(alertCorrections.count < 10, "系统提示音切换过快，请检查声音设置后重试")
+        alertCorrections.append(at)
+        if forwarding, let link = scene.link {
+            try plane.notifications(link: link, level: saved.level)
+        } else {
+            try plane.parkManagedAlerts(session: scene.login)
+        }
+        updateRoutes(plane.current())
     }
 
     private func save(immediate: Bool) throws {
@@ -225,7 +271,7 @@ final class Controller {
             return
         }
 
-        updateRoutes(scene)
+        updateRoutes(scene, snap: snap)
         let canSwitch = ledger.automatic && scene.canTakeOver
         snapshot.mediaReady = scene.available || canSwitch
         let hint: String
@@ -244,12 +290,31 @@ final class Controller {
             else { publish(.held, "转发已暂停，可从菜单恢复") }
             return
         }
-        // A manual alert change cancels the opt-in, not the media session.
-        if !saved.strict && !scene.direct && (plane.directSession != nil || scene.alerts != .virtual) {
-            saved.strict = true
-            do { try plane.retractNotifications(); try save(immediate: true) }
-            catch { lockDown(error.localizedDescription); return }
+        // Retain the preference while the display is absent. A fallback may
+        // arrive before, together with, or well after the detach notification.
+        let forwarding = scene.available && policy.bound == scene.link && renderer.isRunning
+        // A concurrent volume/mute change is reconciled by .keep below, not
+        // counted as an external route change.
+        let drifted = forwarding
+            ? scene.controls == saved.level && (saved.level.quiet ? scene.alerts != .virtual : !scene.direct)
+            : scene.alerts != .virtual
+        if !saved.strict && scene.routed && drifted {
+            do {
+                try recoverAlerts(scene, forwarding: forwarding)
+            } catch {
+                policy.detached()
+                stopOutput()
+                alertFailures += 1
+                if alertFailures >= 4 {
+                    lockDown("无法收回系统提示音，已暂停转发。请检查系统声音设置后重试")
+                } else {
+                    publish(.working, "正在重试收回系统提示音")
+                    schedule(now + 0.15 * Double(alertFailures))
+                }
+                return
+            }
         }
+        alertFailures = 0
         if ledger.automatic, let link = selection.observe(scene, explicit: explicit, at: now),
            ledger.installationComplete {
             // A rapid virtual → display → virtual transition must not reuse
@@ -345,6 +410,12 @@ final class Controller {
                        "连接完成前设备已变化")
             saved.level = goal
             saved.resumeIntent = true
+            if chooseInitialAlerts {
+                // Don't adopt an independent output or override an existing
+                // installation's saved choice. Only decide after binding.
+                saved.strict = final.alerts != .display && final.alerts != .virtual
+                chooseInitialAlerts = false
+            }
             try syncNotifications(link)
             try save(immediate: true)
             try ledger.update { $0.approved = true }
@@ -356,7 +427,9 @@ final class Controller {
             let conflict = applying && failure.routed && failure.link == link && failure.controls != goal
             stopOutput()
             snapshot.lastIssue = error.localizedDescription
-            if error.localizedDescription.contains("提示音未受控") {
+            // A detach in the middle of restoring direct alerts is still a
+            // topology change. Keep managed intent for the next valid link.
+            if failure.available && failure.link == link && error.localizedDescription.contains("提示音未受控") {
                 saved.strict = true
                 lockDown(error.localizedDescription)
             } else if conflict {
@@ -418,17 +491,69 @@ final class Controller {
                 try syncNotifications(link)
                 try save(immediate: true)
                 live()
+            case .managedDirect(let enabled):
+                guard !snapshot.unavailable, let link = policy.bound, renderer.isRunning, validStore else { return }
+                let scene = plane.current()
+                guard scene.routed, scene.link == link, let level = scene.controls else {
+                    evaluate()
+                    return
+                }
+                if enabled {
+                    guard scene.alerts == .display || scene.alerts == .virtual else { return }
+                    saved.level = level
+                    saved.strict = false
+                    try syncNotifications(link)
+                } else {
+                    saved.strict = true
+                    try plane.releaseManagedDirect()
+                }
+                updateRoutes(plane.current())
+                try save(immediate: true)
+                live()
+            case .selectAlertDevice(let uid):
+                guard !snapshot.unavailable && ![.working, .inactive].contains(snapshot.stage) else { return }
+                if uid == plane.base.targetUID {
+                    if let link = policy.bound, renderer.isRunning, validStore {
+                        let scene = plane.current()
+                        if scene.routed, scene.link == link, let level = scene.controls {
+                            if scene.alerts != .virtual && scene.alerts != .display {
+                                try plane.selectAlertDevice(virtualUID)
+                            }
+                            saved.level = level
+                            saved.strict = false
+                            try syncNotifications(link)
+                            try save(immediate: true)
+                            live()
+                            return
+                        }
+                    }
+                    try plane.selectAlertDevice(uid)
+                    chooseInitialAlerts = false
+                    saved.strict = true
+                    if validStore { try save(immediate: true) }
+                    evaluate()
+                    return
+                }
+                try plane.selectAlertDevice(uid)
+                chooseInitialAlerts = false
+                saved.strict = true
+                updateRoutes(plane.current())
+                if validStore { try save(immediate: true) }
+                if policy.bound != nil && renderer.isRunning { live() } else { publish() }
             case .directReturn:
                 try ensure(snapshot.usesVirtual && plane.hal.login() != 0, "请重新检查当前输出")
                 try ledger.setAutomatic(false)
                 let resume = policy.wanted
                 try pause()
                 try plane.restoreDisplay()
+                // An explicit return to hardware is not a transient fallback.
+                saved.strict = true
+                chooseInitialAlerts = false
                 if resume {
                     saved.resumeIntent = true
                     policy.request(true)
-                    if validStore { try save(immediate: true) }
                 }
+                if validStore { try save(immediate: true) }
                 snapshot.lastIssue = ""
                 evaluate()
             case .automatic(let enabled):
@@ -446,6 +571,8 @@ final class Controller {
                 guard s.available || (ledger.automatic && s.canTakeOver) else { evaluate(); return }
                 snapshot.lastIssue = ""
                 issueCount = 0
+                alertFailures = 0
+                alertCorrections.removeAll()
                 interruptions.removeAll()
                 policy.request(true)
                 evaluate(explicit: true)
@@ -478,7 +605,7 @@ final class Controller {
             }
         } catch {
             switch input {
-            case .startup, .refresh, .automatic:
+            case .startup, .refresh, .automatic, .selectAlertDevice, .managedDirect:
                 snapshot.lastIssue = error.localizedDescription
                 publish(snapshot.active ? snapshot.stage : .error, error.localizedDescription)
             default:

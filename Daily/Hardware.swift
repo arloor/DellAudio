@@ -26,7 +26,8 @@ final class Hardware {
     func login() -> UInt32 { da_login_session(owner) }
 
     func write(object: UInt32, uid: String, key: UInt32, scope: UInt32, bits: UInt32,
-               takingOver link: Link? = nil) throws {
+               takingOver link: Link? = nil, explicitAlert: Bool = false,
+               recoveringAlerts session: UInt32? = nil) throws {
         let id = object == systemID ? bits : object
         try ensure(login() != 0 && string(id, kAudioDevicePropertyDeviceUID) == uid,
                    "写入前设备或登录会话已变更")
@@ -37,12 +38,22 @@ final class Hardware {
                        read(systemID, defaultKey, UInt32(0)) == link.physical,
                        "媒体输出已变化，取消自动接管")
         }
+        let changeAlertExplicit = explicitAlert && object == systemID && scope == global && key == systemKey &&
+            !uid.isEmpty && !objects(id, kAudioDevicePropertyStreams, output).isEmpty &&
+            read(id, kAudioDevicePropertyDeviceIsAlive, UInt32(0)) == 1
         let changeDefault = object == systemID && scope == global &&
             ((key == systemKey && (uid == virtualUID || uid == Build.targetUID)) ||
              (key == defaultKey && (uid == Build.targetUID || link != nil)))
         let changeControl = object != systemID && uid == virtualUID && scope == output && (key == muteKey || key == volumeKey)
-        try ensure(changeDefault || changeControl, "无效音频操作")
-        if key == systemKey {
+        try ensure(changeAlertExplicit || changeDefault || changeControl, "无效音频操作")
+        if let session {
+            // A managed fallback may originate on any device, but it may only
+            // go to the current virtual media output, never straight to Dell.
+            try ensure(object == systemID && key == systemKey && scope == global &&
+                       uid == virtualUID && session != 0 && login() == session &&
+                       read(systemID, defaultKey, UInt32(0)) == bits,
+                       "提示音回收前媒体设备或登录会话已改变")
+        } else if key == systemKey && !explicitAlert {
             let source = uid == virtualUID ? Build.targetUID : virtualUID
             guard let current = read(systemID, systemKey, UInt32(0)),
                   string(current, kAudioDevicePropertyDeviceUID) == source else {

@@ -16,10 +16,15 @@ def embed_uninstaller(app,templates):
     helpers=app/'Contents/Helpers'
     bundle=helpers/'Uninstall.app'
     exe=bundle/'Contents/MacOS/Uninstall'
+    bundle_helpers=bundle/'Contents/Helpers'
     resources=bundle/'Contents/Resources'
     exe.parent.mkdir(parents=True)
+    bundle_helpers.mkdir()
     resources.mkdir()
     shutil.copy(templates/'Inspect',helpers/'Inspect')
+    shutil.copy(templates/'SetupUI',bundle_helpers/'SetupUI')
+    (bundle_helpers/'SetupUI').chmod(0o700)
+    sign(bundle_helpers/'SetupUI')
     if getattr(sys,'frozen',False):
         binary=Path(sys.executable)
         shutil.copy(binary,exe)
@@ -35,7 +40,7 @@ def embed_uninstaller(app,templates):
     (bundle/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     # PyInstaller loads its own ad-hoc runtime (same signing policy as Installer).
     run('/usr/bin/codesign','-fs','-','--timestamp=none',bundle,stderr=sp.PIPE)
-    run('/usr/bin/codesign','--verify','--strict',bundle)
+    run('/usr/bin/codesign','--verify','--strict','--deep',bundle)
 
 def sign(path):
     args=[] if path.suffix=='.driver' else ['--options','runtime']

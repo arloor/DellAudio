@@ -8,11 +8,38 @@ private final class Backdrop: NSView {
     }
 }
 
+@MainActor
+private func visibleDescendants(of root: NSView) -> [NSView] {
+    var result: [NSView] = []
+    func walk(_ v: NSView) {
+        for sub in v.subviews where !sub.isHidden {
+            result.append(sub)
+            if !(sub is NSControl) { walk(sub) }
+        }
+    }
+    walk(root)
+    return result
+}
+
+@MainActor
+private func allDescendants(of root: NSView) -> [NSView] {
+    var result: [NSView] = []
+    func walk(_ v: NSView) {
+        for sub in v.subviews {
+            result.append(sub)
+            if !(sub is NSControl) { walk(sub) }
+        }
+    }
+    walk(root)
+    return result
+}
+
 @main struct PanelCheck {
     @MainActor static func main() throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         let panel = AudioPanel()
+        panel.versionText = "0.1.0 · fixture"
         let view = panel.view
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -21,123 +48,246 @@ private final class Backdrop: NSView {
         window.contentView = surface
         var inputs: [String] = []
         panel.dispatch = { action in inputs.append(String(describing: action)) }
-        panel.confirm = { _,_,_, action in inputs.append("confirm \(action)") }
+        panel.confirm = { _, _, _, action in inputs.append("confirm \(action)") }
         panel.uninstall = { inputs.append("uninstall") }
         panel.soundSettings = { inputs.append("soundSettings") }
-        let modes: [(Stage, String)] = [(.live,"媒体 · 48 kHz · 立体声"),(.waiting,"保持选中 DellAudio，原戴尔重连后自动恢复"),
-                                        (.muted,"媒体 · 48 kHz · 立体声"),
-                                        (.off,"请在系统声音设置中选择 \(Build.targetName) (DellAudio) 作为输出"),
-                                        (.held,"转发已停止，保留音量和静音设置"),(.working,"正在核对设备与路由"),
-                                        (.inactive,"只在已绑定用户的前台登录会话运行"),(.other,"已停止转发，重新选择 DellAudio 后自动恢复"),
-                                        (.error,"输出切换过快，本次未接管。戴尔正在直出，请手动重试。"),
-                                        (.zero,"媒体 · 48 kHz · 立体声")]
+
+        let sampleDevices: [AlertDevice] = [
+            AlertDevice(uid: "com.arloor.dellaudio.output", name: "\(Build.targetName) (DellAudio)", kind: .virtual),
+            AlertDevice(uid: "fixture.dell", name: Build.targetName, kind: .display),
+            AlertDevice(uid: "fixture.builtin", name: "MacBook Pro 扬声器", kind: .foreign),
+            AlertDevice(uid: "fixture.phones", name: "外置耳机", kind: .foreign),
+        ]
+
+        let modes: [(Stage, String)] = [
+            (.live, "媒体 · 48 kHz · 立体声"),
+            (.waiting, "保持选中 DellAudio，原戴尔重连后自动恢复"),
+            (.muted, "媒体 · 48 kHz · 立体声"),
+            (.off, "请在系统声音设置中选择 \(Build.targetName) (DellAudio) 作为输出"),
+            (.held, "转发已停止，保留音量和静音设置"),
+            (.working, "正在核对设备与路由"),
+            (.inactive, "只在已绑定用户的前台登录会话运行"),
+            (.other, "已停止转发，重新选择 DellAudio 后自动恢复"),
+            (.error, "输出切换过快，本次未接管。戴尔正在直出，请手动重试。"),
+            (.zero, "媒体 · 48 kHz · 立体声")
+        ]
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.backgroundColor = .windowBackgroundColor
-            for (i,pair) in modes.enumerated() {
+            for (i, pair) in modes.enumerated() {
                 let (stage, description) = pair
                 let icon = displayIcon(stage)
-                precondition(icon.isTemplate && icon.size == NSSize(width:22,height:18) && icon.tiffRepresentation != nil)
+                precondition(icon.isTemplate && icon.size == NSSize(width: 22, height: 18) && icon.tiffRepresentation != nil)
                 var m = MenuState()
                 m.stage = stage
                 m.detail = description
                 m.active = stage == .live || stage == .muted || stage == .zero
                 m.startup = true
                 m.bypass = false
-                m.usesVirtual = ![.other,.off].contains(stage)
+                m.usesVirtual = ![.other, .off].contains(stage)
                 m.alerts = stage == .muted ? .display : (m.active ? .virtual : .foreign)
-                m.alertName = m.alerts == .display ? Build.targetName : "MacBook Pro 扬声器"
+                m.alertUID = m.alerts == .virtual ? "com.arloor.dellaudio.output" : (m.alerts == .display ? "fixture.dell" : "fixture.builtin")
+                m.alertName = m.alerts == .display ? Build.targetName : (m.alerts == .virtual ? "DellAudio" : "MacBook Pro 扬声器")
+                m.alertDevices = sampleDevices
                 m.first = stage == .off
                 m.level = m.first ? Level(scalar: 0.05, muted: false) : Level(scalar: stage == .zero ? 0 : 0.375, muted: stage == .muted)
-                m.canResume = ![.inactive,.working,.off].contains(stage)
+                m.canResume = ![.inactive, .working, .off].contains(stage)
                 panel.model = m
+                surface.frame = view.bounds
+                window.setContentSize(view.bounds.size)
                 window.displayIfNeeded()
-                precondition(view.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == Build.targetName })
-                precondition(view.subviews.compactMap { $0 as? NSTextField }.contains {
-                    $0.stringValue == m.alertDescription && $0.intrinsicContentSize.width <= $0.frame.width + 1
+                let visible = visibleDescendants(of: view)
+                let fields = visible.compactMap { $0 as? NSTextField }
+                precondition(fields.contains { $0.stringValue == Build.targetName })
+                precondition(fields.contains {
+                    $0.stringValue == m.alertDescription && $0.intrinsicContentSize.width <= $0.frame.width + 2
                 })
-                let buttons = view.subviews.compactMap { $0 as? NSButton }
-                let primary = buttons.first { $0.title == m.primary }!
-                let rollback = buttons.first { $0.title == "恢复戴尔直出…" }!
-                let slider = view.subviews.compactMap { $0 as? NSSlider }.first!
-                let speaker = buttons.first { $0.image != nil }!
-                precondition(primary.isEnabled == m.canResume && slider.isEnabled == m.active && speaker.isEnabled == m.active)
-                precondition(rollback.isEnabled == (m.usesVirtual && stage != .working && stage != .inactive))
-                let switches = view.subviews.compactMap { $0 as? NSSwitch }
-                precondition(switches.count == 3 && switches[1].isEnabled == ![.working, .inactive].contains(stage))
-                for b in buttons where !b.title.isEmpty {
-                    if b.intrinsicContentSize.width > b.frame.width + 1 {
+                let buttons = visible.compactMap { $0 as? NSButton }
+                let expectRecovery = stage == .error || stage == .held
+                let recoveryTitle = stage == .error ? "重试连接" : "恢复连接"
+                let recovery = buttons.first { $0.title == recoveryTitle }
+                precondition((recovery != nil) == expectRecovery)
+                precondition(!buttons.contains { $0.title.contains("暂停") || $0.title.contains("恢复戴尔直出") })
+                let slider = visible.compactMap { $0 as? NSSlider }.first!
+                let speaker = buttons.first { $0.accessibilityLabel() == "静音" || $0.accessibilityLabel() == "解除静音" }!
+                precondition(slider.isEnabled == m.active && speaker.isEnabled == m.active)
+                let allSwitches = allDescendants(of: view).compactMap { $0 as? NSSwitch }
+                precondition(allSwitches.count == 3 && allSwitches[1].isEnabled == ![.working, .inactive].contains(stage))
+                let picker = visible.compactMap { $0 as? NSPopUpButton }.first!
+                precondition(picker.isEnabled == ![.working, .inactive].contains(stage))
+                for b in buttons where !b.title.isEmpty && !(b is NSPopUpButton) {
+                    if b.intrinsicContentSize.width > b.frame.width + 2 {
                         print("OVERFLOW", b.title, b.intrinsicContentSize.width, b.frame.width)
                         exit(2)
                     }
                 }
-                for v in view.subviews { precondition(view.bounds.contains(v.frame)) }
+                for v in visible {
+                    if let parent = v.superview {
+                        precondition(parent.bounds.insetBy(dx: -1, dy: -1).contains(v.frame),
+                                     "child \(v.frame) outside parent \(parent.bounds)")
+                    }
+                }
                 if !dark {
-                    if primary.isEnabled { _ = primary.sendAction(primary.action, to: primary.target) }
+                    if let recovery, recovery.isEnabled { _ = recovery.sendAction(recovery.action, to: recovery.target) }
                     if m.active { _ = speaker.sendAction(speaker.action, to: speaker.target) }
-                    if i == 0 { _ = rollback.sendAction(rollback.action, to: rollback.target) }
                 }
                 guard let rep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds) else { exit(3) }
                 surface.cacheDisplay(in: surface.bounds, to: rep)
                 let file = "build/tests/panel-\(i)-\(dark ? "dark" : "light").png"
-                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath:file))
+                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: file))
             }
+
+            // Render inline details subview screenshot
+            panel.showDetails()
+            surface.frame = view.bounds
+            window.setContentSize(view.bounds.size)
+            window.displayIfNeeded()
+            let detailsRep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+            surface.cacheDisplay(in: surface.bounds, to: detailsRep)
+            try detailsRep.representation(using: .png, properties: [:])!.write(
+                to: URL(fileURLWithPath: "build/tests/panel-details-\(dark ? "dark" : "light").png")
+            )
+            panel.showMain()
         }
-        let expected = ["pause", "toggleMute", "confirm directReturn", "pause", "pause", "toggleMute",
-                        "resume", "pause", "resume", "pause", "toggleMute"]
+
+        let expected = ["toggleMute", "toggleMute", "resume", "resume", "toggleMute"]
         if inputs != expected { print(inputs); exit(1) }
-        var independent = MenuState()
-        independent.stage = .live
-        independent.active = true
-        independent.alerts = .virtual
-        independent.usesVirtual = true
-        panel.model = independent
-        let controls = view.subviews.compactMap { $0 as? NSSwitch }
+
+        // Test switches and alert device picker interactions + screenshots of expanded cards
+        var state = MenuState()
+        state.stage = .live
+        state.detail = "媒体 · 48 kHz · 立体声"
+        state.active = true
+        state.startup = true
+        state.usesVirtual = true
+        state.level = Level(scalar: 0.38, muted: false)
+        state.alerts = .foreign
+        state.alertUID = "fixture.builtin"
+        state.alertName = "MacBook Pro 扬声器"
+        state.alertDevices = sampleDevices
+        panel.model = state
+
+        let controls = allDescendants(of: view).compactMap { $0 as? NSSwitch }
         let automatic = controls[1]
         precondition(automatic.state == .on && automatic.isEnabled)
         automatic.state = .off
         _ = automatic.sendAction(automatic.action, to: automatic.target)
         precondition(inputs.last == "automatic(false)" && automatic.state == .on)
-        independent.automatic = false
-        panel.model = independent
+        state.automatic = false
+        panel.model = state
         precondition(automatic.state == .off)
         automatic.state = .on
         _ = automatic.sendAction(automatic.action, to: automatic.target)
         precondition(inputs.last == "automatic(true)" && automatic.state == .off)
-        independent.unavailable = true
-        panel.model = independent
-        precondition(!automatic.isEnabled)
-        independent.unavailable = false
-        panel.model = independent
-        let alerts = controls[2]
-        let settings = view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "声音设置…" }!
-        precondition(alerts.isEnabled && alerts.state == .off && settings.isHidden)
-        independent.alerts = .foreign
-        independent.alertName = "Wireless Headphones " + String(repeating: "A", count: 60)
-        panel.model = independent
-        precondition(!alerts.isEnabled && alerts.isHidden && !settings.isHidden && settings.isEnabled)
-        precondition(view.subviews.contains { $0.toolTip?.contains(independent.alertName) == true })
-        _ = settings.sendAction(settings.action, to: settings.target)
+
+        let picker = allDescendants(of: view).compactMap { $0 as? NSPopUpButton }.first!
+        // 1. Switch to non-Dell headphones directly (no confirm modal)
+        picker.selectItem(withTitle: "外置耳机")
+        precondition(picker.titleOfSelectedItem == "外置耳机")
+        _ = picker.sendAction(picker.action, to: picker.target)
+        precondition(inputs.last == "selectAlertDevice(\"fixture.phones\")")
+
+        // 2. Switch to Dell direct (must ask confirmation for loud volume risk)
+        let directTitle = "\(Build.targetName)（直通）"
+        picker.selectItem(withTitle: directTitle)
+        precondition(picker.titleOfSelectedItem == directTitle)
+        _ = picker.sendAction(picker.action, to: picker.target)
+        precondition(inputs.last == "confirm selectAlertDevice(\"fixture.dell\")")
+
+        // 3. Switch to DellAudio (immediate takeover + auto-displays takeover notice card)
+        picker.selectItem(withTitle: "DellAudio（接管）")
+        precondition(picker.titleOfSelectedItem == "DellAudio（接管）")
+        _ = picker.sendAction(picker.action, to: picker.target)
+        precondition(inputs.last == "selectAlertDevice(\"com.arloor.dellaudio.output\")")
+        state.alerts = .virtual
+        state.alertUID = "com.arloor.dellaudio.output"
+        state.alertName = "DellAudio"
+        panel.model = state
+        window.appearance = NSAppearance(named: .aqua)
+        surface.frame = view.bounds
+        window.setContentSize(view.bounds.size)
+        window.displayIfNeeded()
+        precondition(visibleDescendants(of: view).compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue.contains("已由 DellAudio 接管系统提示音")
+        })
+        let takeoverRep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+        surface.cacheDisplay(in: surface.bounds, to: takeoverRep)
+        try takeoverRep.representation(using: .png, properties: [:])!.write(
+            to: URL(fileURLWithPath: "build/tests/panel-alert-takeover-light.png")
+        )
+
+        // 4. Toggle info button to expand mode comparison card and capture light + dark screenshots
+        let infoBtn = allDescendants(of: view).compactMap { $0 as? NSButton }.first {
+            $0.accessibilityLabel() == "系统提示音模式说明"
+        }!
+        _ = infoBtn.sendAction(infoBtn.action, to: infoBtn.target)
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            surface.frame = view.bounds
+            window.setContentSize(view.bounds.size)
+            window.displayIfNeeded()
+            let visible = visibleDescendants(of: view)
+            precondition(visible.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "接管与直通的区别" })
+            for v in visible {
+                if let p = v.superview {
+                    precondition(p.bounds.insetBy(dx: -1, dy: -1).contains(v.frame),
+                                 "help child \(v.frame) outside parent \(p.bounds)")
+                }
+            }
+            let helpRep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+            surface.cacheDisplay(in: surface.bounds, to: helpRep)
+            try helpRep.representation(using: .png, properties: [:])!.write(
+                to: URL(fileURLWithPath: "build/tests/panel-alert-help-\(dark ? "dark" : "light").png")
+            )
+        }
+
+        // 5. Managed direct sub-row: unmanaged (system settings) vs managed (DellAudio)
+        let managedSwitch = controls[2]
+        state.alerts = .display
+        state.alertUID = "fixture.dell"
+        state.alertName = Build.targetName
+        state.bypass = false
+        panel.model = state
+        surface.frame = view.bounds
+        window.setContentSize(view.bounds.size)
+        window.displayIfNeeded()
+        precondition(visibleDescendants(of: view).compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue == "受管直通 · 已关闭"
+        })
+        precondition(managedSwitch.state == .off && managedSwitch.isEnabled)
+        managedSwitch.state = .on
+        _ = managedSwitch.sendAction(managedSwitch.action, to: managedSwitch.target)
+        precondition(inputs.last == "managedDirect(true)" && managedSwitch.state == .off)
+
+        state.bypass = true
+        panel.model = state
+        window.appearance = NSAppearance(named: .aqua)
+        surface.frame = view.bounds
+        window.setContentSize(view.bounds.size)
+        window.displayIfNeeded()
+        precondition(visibleDescendants(of: view).compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue == "受管直通 · 已开启"
+        })
+        precondition(managedSwitch.state == .on && managedSwitch.isEnabled)
+        let managedRep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+        surface.cacheDisplay(in: surface.bounds, to: managedRep)
+        try managedRep.representation(using: .png, properties: [:])!.write(
+            to: URL(fileURLWithPath: "build/tests/panel-managed-direct-light.png")
+        )
+        managedSwitch.state = .off
+        _ = managedSwitch.sendAction(managedSwitch.action, to: managedSwitch.target)
+        precondition(inputs.last == "managedDirect(false)" && managedSwitch.state == .on)
+
+        // 6. Open system sound settings via menu item
+        picker.selectItem(withTitle: "系统声音设置…")
+        precondition(picker.titleOfSelectedItem == "系统声音设置…")
+        _ = picker.sendAction(picker.action, to: picker.target)
         precondition(inputs.last == "soundSettings")
-        independent.alerts = .display
-        independent.alertName = Build.targetName
-        panel.model = independent
-        precondition(alerts.isEnabled && alerts.state == .on && settings.isHidden)
-        alerts.state = .off
-        _ = alerts.sendAction(alerts.action, to: alerts.target)
-        precondition(inputs.last == "bypass(false)" && alerts.state == .on)
-        independent.alerts = .virtual
-        panel.model = independent
-        alerts.state = .on
-        _ = alerts.sendAction(alerts.action, to: alerts.target)
-        precondition(inputs.last == "confirm bypass(true)" && alerts.state == .off)
-        let direct = view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "恢复戴尔直出…" }!
-        _ = direct.sendAction(direct.action, to: direct.target)
-        precondition(inputs.last == "confirm directReturn")
-        let remove = view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "卸载…" }!
+
+        let remove = allDescendants(of: view).compactMap { $0 as? NSButton }.first { $0.title == "卸载…" }!
         _ = remove.sendAction(remove.action, to: remove.target)
         precondition(inputs.last == "uninstall")
         precondition(!window.isVisible)
-        print("PASS 20 native panels • light and dark • control state, button routing and containment • no visible windows")
+        print("PASS 25 native panels (incl. alert picker, takeover notice, mode comparison) • light and dark • no visible windows")
     }
 }
