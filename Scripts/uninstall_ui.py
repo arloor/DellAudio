@@ -2,7 +2,6 @@
 import os
 import queue
 import shlex
-import signal
 import threading
 import daily as d
 import removal
@@ -118,14 +117,19 @@ class WizardSession:
         self.close()
 
 
-def quit_dellaudio(timeout=8.0):
-    """Gracefully ask any running DellAudio menu app owned by this user to exit."""
+def quit_dellaudio(ui_path, timeout=8.0):
+    """Request AppKit quit, then verify both processes actually stopped."""
+    deadline = time.monotonic() + timeout
     for proc in processes(d.EXECUTABLE):
         try:
-            os.kill(proc['pid'], signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    return d.until(lambda: not processes(d.EXECUTABLE) and not processes(d.AGENT), timeout)
+            result = sp.run([ui_path, '--quit-menu', str(proc['pid'])],
+                            timeout=max(0, deadline - time.monotonic()), stdin=sp.DEVNULL)
+            if result.returncode and any(p['pid'] == proc['pid'] for p in processes(d.EXECUTABLE)):
+                return False
+        except (OSError, sp.TimeoutExpired):
+            return False
+    return d.until(lambda: not processes(d.EXECUTABLE) and not processes(d.AGENT),
+                   max(0, deadline - time.monotonic()))
 
 
 def inspect_audio(tools=None):
@@ -307,7 +311,7 @@ def execute_uninstall_with_wizard(wizard, keep, tools=None, legacy_root=None, me
     try:
         require(os.getuid() != 0 and os.stat('/dev/console').st_uid == os.getuid(), '请使用安装时的前台用户')
         if processes(d.EXECUTABLE) or processes(d.AGENT):
-            require(quit_dellaudio(10), '无法自动退出 DellAudio，请先手动退出后重试')
+            require(quit_dellaudio(wizard.ui_path, 10), '无法自动退出 DellAudio，请先手动退出后重试')
         require(d.until(lambda: not processes(d.EXECUTABLE) and not processes(d.AGENT), 4), '请先退出 DellAudio')
 
         legacy = None
@@ -458,7 +462,7 @@ def remove(keep=False, tools=None, menu=False, confirm_first=False):
             elif kind == 'row_action':
                 aid = ev.get('id')
                 if aid == 'quit_app':
-                    quit_dellaudio(8)
+                    quit_dellaudio(wizard.ui_path)
                 elif aid == 'choose_legacy':
                     wizard.send({
                         **current_screen,

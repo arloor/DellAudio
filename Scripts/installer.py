@@ -248,7 +248,7 @@ def _execute_install_or_upgrade(wizard, templates, version, have, updating, chec
     push_progress('prepare', '正在停止旧进程并校验本机环境…')
     try:
         if processes(d.EXECUTABLE) or processes(d.AGENT):
-            require(quit_dellaudio(10), '无法自动退出 DellAudio，请先在菜单栏退出后重试')
+            require(quit_dellaudio(wizard.ui_path, 10), '无法自动退出 DellAudio，请先在菜单栏退出后重试')
         require(d.until(lambda: not processes(d.EXECUTABLE) and not processes(d.AGENT), 4), '请先退出 DellAudio')
 
         base = snapshot(templates)
@@ -432,7 +432,7 @@ def apply(templates, version, updating):
             elif kind == 'row_action':
                 aid = ev.get('id')
                 if aid == 'quit_app':
-                    quit_dellaudio(8)
+                    quit_dellaudio(wizard.ui_path)
                 elif aid in ('choose_checkout', 'choose_legacy'):
                     prompt = ('请选择上次源码安装的 DellAudio 仓库（包含 build/local）'
                               if aid == 'choose_checkout'

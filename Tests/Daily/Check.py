@@ -61,6 +61,7 @@ with tempfile.TemporaryDirectory(dir=out) as tmp:
         require(str(APP) not in payload and str(ROOT) not in payload,
                 'privileged script refers to user code')
 print('PASS administrator payload paths are independent of the checkout')
+run('/usr/bin/python3','-Bu','Tests/Daily/Termination.py',app/removal.HELPER/'Helpers/SetupUI',timeout=40)
 
 binding=out/'TestBuild.swift'
 binding.write_text('enum Build { static let targetName = '+json.dumps(m['targetName'])+' }\n')

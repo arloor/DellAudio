@@ -1012,6 +1012,19 @@ private func renderPreviews(to dir: URL, icon: NSImage) throws {
 @MainActor
 private func runSetupUI() {
     let args = Array(CommandLine.arguments.dropFirst())
+    if args.first == "--quit-menu" {
+        // Older menus deadlock on SIGTERM. An application quit arrives via
+        // AppKit instead of their main-queue dispatch signal handler.
+        let expected = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/DellAudio.app/Contents/MacOS/DellAudio")
+        guard args.count == 2, let pid = pid_t(args[1]), pid > 1,
+              let menu = NSRunningApplication(processIdentifier: pid),
+              menu.bundleIdentifier == "com.arloor.dellaudio.daily",
+              menu.executableURL?.path == expected.path,
+              expected.resolvingSymlinksInPath().path == expected.path,
+              menu.terminate() else { exit(1) }
+        return
+    }
     var iconPath: String?
     var previewDir: String?
     var i = 0

@@ -218,9 +218,7 @@ private func installedController() throws -> Controller {
         if !terminating {
             terminating = true
             popover.performClose(nil)
-            c.systemExit {
-                DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
-            }
+            c.systemExit(completion: replyToAppKitTermination)
         }
         return .terminateLater
     }
