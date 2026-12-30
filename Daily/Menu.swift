@@ -55,11 +55,21 @@ private final class PanelCard: NSView {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
-        (dark ? NSColor(white: 1.0, alpha: 0.06) : NSColor(white: 1.0, alpha: 0.78)).setFill()
+        (dark ? NSColor(white: 1.0, alpha: 0.065) : NSColor(white: 1.0, alpha: 0.60)).setFill()
         path.fill()
-        (dark ? NSColor(white: 1.0, alpha: 0.11) : NSColor(white: 0.0, alpha: 0.075)).setStroke()
+        (dark ? NSColor(white: 1.0, alpha: 0.10) : NSColor(white: 0.0, alpha: 0.065)).setStroke()
         path.lineWidth = 1
         path.stroke()
+    }
+}
+
+private final class MetricTile: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        (dark ? NSColor(white: 1.0, alpha: 0.045) : NSColor(white: 0.0, alpha: 0.028)).setFill()
+        path.fill()
     }
 }
 
@@ -70,11 +80,11 @@ private final class InlineNoteBox: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
         if subtle {
-            (dark ? NSColor(white: 1.0, alpha: 0.045) : NSColor(white: 0.0, alpha: 0.035)).setFill()
+            (dark ? NSColor(white: 1.0, alpha: 0.045) : NSColor(white: 0.0, alpha: 0.032)).setFill()
             path.fill()
-            (dark ? NSColor(white: 1.0, alpha: 0.09) : NSColor(white: 0.0, alpha: 0.065)).setStroke()
+            (dark ? NSColor(white: 1.0, alpha: 0.085) : NSColor(white: 0.0, alpha: 0.06)).setStroke()
         } else {
             tint.withAlphaComponent(dark ? 0.16 : 0.09).setFill()
             path.fill()
@@ -88,7 +98,7 @@ private final class InlineNoteBox: NSView {
 private final class CardDivider: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        NSColor(white: dark ? 1.0 : 0.0, alpha: dark ? 0.09 : 0.065).setFill()
+        NSColor(white: dark ? 1.0 : 0.0, alpha: dark ? 0.085 : 0.065).setFill()
         bounds.fill()
     }
 }
@@ -134,27 +144,27 @@ private final class StatusPill: NSView {
 
     override var intrinsicContentSize: NSSize {
         let sz = label.intrinsicContentSize
-        return NSSize(width: ceil(sz.width) + 24, height: 22)
+        return NSSize(width: ceil(sz.width) + 26, height: 22)
     }
 
     override func layout() {
         super.layout()
         let sz = label.intrinsicContentSize
-        label.frame = NSRect(x: 16, y: floor((bounds.height - sz.height) / 2),
-                             width: max(0, bounds.width - 24), height: sz.height)
+        label.frame = NSRect(x: 17, y: floor((bounds.height - sz.height) / 2),
+                             width: max(0, bounds.width - 25), height: sz.height)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
-        color.withAlphaComponent(dark ? 0.18 : 0.11).setFill()
+        color.withAlphaComponent(dark ? 0.16 : 0.11).setFill()
         path.fill()
-        color.withAlphaComponent(dark ? 0.32 : 0.22).setStroke()
+        color.withAlphaComponent(dark ? 0.30 : 0.22).setStroke()
         path.lineWidth = 1
         path.stroke()
 
-        let dotRect = NSRect(x: 7.5, y: floor((bounds.height - 6) / 2), width: 6, height: 6)
+        let dotRect = NSRect(x: 8, y: floor((bounds.height - 6) / 2), width: 6, height: 6)
         color.setFill()
         NSBezierPath(ovalIn: dotRect).fill()
     }
@@ -170,32 +180,6 @@ private final class ModernSliderCell: NSSliderCell {
         return NSRect(x: rect.minX, y: floor(rect.midY - h / 2), width: rect.width, height: h)
     }
 
-    override func drawBar(inside rect: NSRect, flipped: Bool) {
-        let dark = controlView?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let r = rect.height / 2
-        let track = NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r)
-        (dark ? NSColor(white: 1.0, alpha: 0.14) : NSColor(white: 0.0, alpha: 0.10)).setFill()
-        track.fill()
-
-        let fraction = CGFloat((doubleValue - minValue) / max(0.0001, maxValue - minValue))
-        let clamped = max(0, min(1, fraction))
-        let fillW = max(rect.height, rect.width * clamped)
-        if clamped > 0.001 {
-            let activeRect = NSRect(x: rect.minX, y: rect.minY, width: min(rect.width, fillW), height: rect.height)
-            let activePath = NSBezierPath(roundedRect: activeRect, xRadius: r, yRadius: r)
-            let tint: NSColor
-            if !isEnabled {
-                tint = NSColor.secondaryLabelColor.withAlphaComponent(0.32)
-            } else if mutedAppearance {
-                tint = NSColor.secondaryLabelColor.withAlphaComponent(0.45)
-            } else {
-                tint = fillColor
-            }
-            tint.setFill()
-            activePath.fill()
-        }
-    }
-
     override func knobRect(flipped: Bool) -> NSRect {
         let bar = barRect(flipped: flipped)
         let d: CGFloat = 18
@@ -203,6 +187,33 @@ private final class ModernSliderCell: NSSliderCell {
         let clamped = max(0, min(1, fraction))
         let x = bar.minX + clamped * max(0, bar.width - d)
         return NSRect(x: x, y: floor(bar.midY - d / 2), width: d, height: d)
+    }
+
+    override func drawBar(inside rect: NSRect, flipped: Bool) {
+        let dark = controlView?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let r = rect.height / 2
+        let track = NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r)
+        (dark ? NSColor(white: 1.0, alpha: 0.15) : NSColor(white: 0.0, alpha: 0.10)).setFill()
+        track.fill()
+
+        let fraction = CGFloat((doubleValue - minValue) / max(0.0001, maxValue - minValue))
+        let clamped = max(0, min(1, fraction))
+        if clamped > 0.001 {
+            let knob = knobRect(flipped: flipped)
+            let fillW = min(rect.width, max(rect.height, knob.midX - rect.minX))
+            let activeRect = NSRect(x: rect.minX, y: rect.minY, width: fillW, height: rect.height)
+            let activePath = NSBezierPath(roundedRect: activeRect, xRadius: r, yRadius: r)
+            let tint: NSColor
+            if !isEnabled {
+                tint = NSColor.secondaryLabelColor.withAlphaComponent(0.30)
+            } else if mutedAppearance {
+                tint = NSColor.secondaryLabelColor.withAlphaComponent(0.42)
+            } else {
+                tint = fillColor
+            }
+            tint.setFill()
+            activePath.fill()
+        }
     }
 
     override func drawKnob(_ knobRect: NSRect) {
@@ -240,8 +251,17 @@ private final class VolumeSlider: NSSlider {
     }
 }
 
-private final class HoverButton: NSButton {
-    var cornerRadius: CGFloat = 7
+private final class SoftPopUpCell: NSPopUpButtonCell {
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        super.draw(withFrame: cellFrame.insetBy(dx: 5, dy: 0), in: controlView)
+    }
+}
+
+private final class SoftPopUpButton: NSPopUpButton {
+    override class var cellClass: AnyClass? {
+        get { SoftPopUpCell.self }
+        set {}
+    }
     private var hovered = false
     private var trackingAreaRef: NSTrackingArea?
 
@@ -265,12 +285,104 @@ private final class HoverButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        let fillAlpha: CGFloat = isEnabled ? (hovered ? (dark ? 0.14 : 0.08) : (dark ? 0.09 : 0.048)) : (dark ? 0.04 : 0.025)
+        let strokeAlpha: CGFloat = isEnabled ? (dark ? 0.11 : 0.075) : (dark ? 0.06 : 0.04)
+        NSColor(white: dark ? 1.0 : 0.0, alpha: fillAlpha).setFill()
+        path.fill()
+        NSColor(white: dark ? 1.0 : 0.0, alpha: strokeAlpha).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        super.draw(dirtyRect)
+    }
+}
+
+private final class HoverButton: NSButton {
+    var cornerRadius: CGFloat = 6
+    var hoverTintColor: NSColor?
+    private var baseTintColor: NSColor?
+    private var hovered = false
+    private var trackingAreaRef: NSTrackingArea?
+
+    override var contentTintColor: NSColor? {
+        didSet {
+            if !hovered { baseTintColor = contentTintColor }
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = trackingAreaRef { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        if let hoverTintColor, isEnabled {
+            super.contentTintColor = hoverTintColor
+        }
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        if hoverTintColor != nil {
+            super.contentTintColor = baseTintColor
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
         if hovered && isEnabled {
             let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
-            NSColor(white: dark ? 1.0 : 0.0, alpha: dark ? 0.10 : 0.065).setFill()
+            NSColor(white: dark ? 1.0 : 0.0, alpha: dark ? 0.10 : 0.06).setFill()
             path.fill()
         }
+        super.draw(dirtyRect)
+    }
+}
+
+private final class TintedPillButton: NSButton {
+    var pillColor: NSColor = .controlAccentColor {
+        didSet {
+            contentTintColor = pillColor
+            needsDisplay = true
+        }
+    }
+    private var hovered = false
+    private var trackingAreaRef: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = trackingAreaRef { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+        let alpha: CGFloat = hovered ? (dark ? 0.24 : 0.16) : (dark ? 0.16 : 0.095)
+        pillColor.withAlphaComponent(alpha).setFill()
+        path.fill()
         super.draw(dirtyRect)
     }
 }
@@ -279,26 +391,28 @@ private final class StatusEmblem: NSView {
     var color = NSColor.systemTeal { didSet { needsDisplay = true } }
     override func draw(_ rect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 11, yRadius: 11)
-        color.withAlphaComponent(dark ? 0.20 : 0.13).setFill()
+        let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        color.withAlphaComponent(dark ? 0.16 : 0.11).setFill()
         bg.fill()
-        color.withAlphaComponent(dark ? 0.34 : 0.22).setStroke()
+        color.withAlphaComponent(dark ? 0.30 : 0.22).setStroke()
         bg.lineWidth = 1
         bg.stroke()
 
         color.setStroke()
-        let display = NSBezierPath(roundedRect: NSRect(x: 9.5, y: 13.5, width: 21, height: 15.5),
-                                   xRadius: 3, yRadius: 3)
+        let cx = bounds.midX
+        let cy = bounds.midY
+        let display = NSBezierPath(roundedRect: NSRect(x: cx - 10, y: cy - 5.5, width: 20, height: 14.5),
+                                   xRadius: 2.8, yRadius: 2.8)
         display.lineCapStyle = .round
-        display.lineWidth = 1.65
-        display.move(to: NSPoint(x: 20, y: 13))
-        display.line(to: NSPoint(x: 20, y: 10))
-        display.move(to: NSPoint(x: 15.5, y: 10))
-        display.line(to: NSPoint(x: 24.5, y: 10))
-        for (i, height) in [2.0, 5.5, 9.0, 4.8, 2.0].enumerated() {
-            let x = 14.0 + CGFloat(i) * 3.0
-            display.move(to: NSPoint(x: x, y: 21.25 - height / 2))
-            display.line(to: NSPoint(x: x, y: 21.25 + height / 2))
+        display.lineWidth = 1.6
+        display.move(to: NSPoint(x: cx, y: cy - 5.8))
+        display.line(to: NSPoint(x: cx, y: cy - 8.8))
+        display.move(to: NSPoint(x: cx - 4.2, y: cy - 8.8))
+        display.line(to: NSPoint(x: cx + 4.2, y: cy - 8.8))
+        for (i, height) in [2.0, 5.2, 8.6, 4.6, 2.0].enumerated() {
+            let x = (cx - 5.6) + CGFloat(i) * 2.8
+            display.move(to: NSPoint(x: x, y: cy + 1.75 - height / 2))
+            display.line(to: NSPoint(x: x, y: cy + 1.75 + height / 2))
         }
         display.stroke()
     }
@@ -308,6 +422,55 @@ private func tintedSymbol(_ name: String, size: CGFloat, weight: NSFont.Weight =
     var cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
     if let color { cfg = cfg.applying(.init(hierarchicalColor: color)) }
     return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+}
+
+private func groupedNumber(_ value: UInt64) -> String {
+    let f = NumberFormatter()
+    f.numberStyle = .decimal
+    f.groupingSeparator = ","
+    return f.string(from: NSNumber(value: value)) ?? "\(value)"
+}
+
+private func compactCount(_ value: UInt64, threshold: UInt64 = 10_000) -> String {
+    if value < threshold { return groupedNumber(value) }
+    if value >= 1_000_000_000 { return String(format: "%.1fB", Double(value) / 1_000_000_000.0) }
+    if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000.0) }
+    return String(format: "%.1fK", Double(value) / 1_000.0)
+}
+
+private func durationHint(frames: UInt64) -> String {
+    guard frames >= 48_000 else { return "" }
+    let secs = Int(frames / 48_000)
+    if secs < 60 { return "（约 \(secs) 秒）" }
+    let mins = secs / 60
+    if mins < 60 { return "（约 \(mins) 分钟）" }
+    let hours = mins / 60
+    let remMins = mins % 60
+    return remMins == 0 ? "（约 \(hours) 小时）" : "（约 \(hours) 小时 \(remMins) 分）"
+}
+
+private func shortVersionDisplay(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "DellAudio" }
+    let parts = trimmed.components(separatedBy: " · ")
+    guard parts.count >= 2 else { return trimmed }
+    let ver = parts[0].hasPrefix("v") ? parts[0] : "v\(parts[0])"
+    let build = parts[1]
+    if let dot = build.lastIndex(of: ".") {
+        let suffix = String(build[build.index(after: dot)...])
+        if !suffix.isEmpty {
+            return "\(ver) (\(suffix.prefix(7)))"
+        }
+    }
+    return build.count <= 12 ? "\(ver) · \(build)" : "\(ver) (\(build.prefix(8)))"
+}
+
+private func amberTextColor() -> NSColor {
+    NSColor(name: nil) { a in
+        a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? .systemOrange
+            : NSColor(srgbRed: 0.72, green: 0.40, blue: 0.0, alpha: 1)
+    }
 }
 
 // MARK: - AudioPanel
@@ -320,6 +483,7 @@ final class AudioPanel: NSViewController {
     var uninstall: (() -> Void)?
     var diagnostics: (() -> Void)?
     var openApplications: (() -> Void)?
+    var onSizeChange: ((NSSize) -> Void)?
     var versionText = ""
     var showTranslocationBanner = false {
         didSet { if isViewLoaded { updateLayout() } }
@@ -364,37 +528,42 @@ final class AudioPanel: NSViewController {
     private let automatic = NSSwitch()
     private let notification = NSTextField(labelWithString: "系统提示音")
     private let alertInfoButton = HoverButton()
-    private let alertPicker = NSPopUpButton()
+    private let alertPicker = SoftPopUpButton()
     private let alertRoute = NSTextField(labelWithString: "")
-    private let managedDirectBox = InlineNoteBox()
-    private let managedDirectTitle = NSTextField(labelWithString: "")
+    private let managedDirectDivider = CardDivider()
+    private let managedDirectRow = PanelCanvas()
+    private let managedDirectTitle = NSTextField(labelWithString: "受管直通")
     private let managedDirectSubtitle = NSTextField(labelWithString: "")
     private let managedDirectSwitch = NSSwitch()
     private let takeoverNoticeBox = InlineNoteBox()
     private let alertHelpBox = InlineNoteBox()
     private var showingAlertTakeoverNotice = false
     private var showingAlertHelp = false
-    private var alertMenuMap: [Int: String] = [:] // menu item tag -> uid ("__sound_settings__" for settings)
+    private var alertMenuMap: [Int: String] = [:] // menu item tag -> uid
     private let soundSettingsTag = -999
 
-    // Footer
+    // Main Footer
     private let footerDivider = CardDivider()
     private let moreButton = HoverButton()
-    private let removeButton = HoverButton()
     private let quit = HoverButton()
 
     // Inline Details subview
     private let detailsStagePill = StatusPill()
-    private let detailsCopyButton = NSButton()
-    private let detailsSummary = NSTextField(wrappingLabelWithString: "")
+    private let detailsCopyButton = TintedPillButton()
+    private let detailsFormatValue = NSTextField(labelWithString: "")
+    private let detailsChannelValue = NSTextField(labelWithString: "")
+    private let detailsAlertValue = NSTextField(labelWithString: "")
+    private let detailsMetricTiles: [MetricTile] = (0..<6).map { _ in MetricTile() }
     private let detailsMetrics: [NSTextField] = (0..<6).map { _ in NSTextField(labelWithString: "0") }
-    private let detailsVersion = NSTextField(labelWithString: "")
     private let detailsIssueCard = PanelCard()
     private let detailsIssueLabel = NSTextField(wrappingLabelWithString: "")
+    private let detailsFooterDivider = CardDivider()
+    private let detailsVersion = NSTextField(labelWithString: "")
+    private let removeButton = HoverButton()
     private var copyResetWork: DispatchWorkItem?
 
     override func loadView() {
-        let canvas = PanelCanvas(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 422))
+        let canvas = PanelCanvas(frame: NSRect(x: 0, y: 0, width: panelWidth, height: 372))
         view = canvas
 
         mainContainer.frame = canvas.bounds
@@ -407,6 +576,11 @@ final class AudioPanel: NSViewController {
         buildMainView()
         buildDetailsView()
         render()
+    }
+
+    func setUpdateTitle(_ title: String) {
+        updateButton.title = title
+        if isViewLoaded { updateLayout() }
     }
 
     func showMain() {
@@ -456,6 +630,11 @@ final class AudioPanel: NSViewController {
         !m.unavailable && m.canResume && (m.stage == .error || m.stage == .held)
     }
 
+    private func showsHeaderHint(_ m: MenuState) -> Bool {
+        if m.unavailable { return !m.detail.isEmpty }
+        return m.stage != .live && !m.detail.isEmpty
+    }
+
     private func updateLayout() {
         let contentW = panelWidth - pad * 2
         let showBanner = showTranslocationBanner && !bannerDismissed
@@ -463,60 +642,100 @@ final class AudioPanel: NSViewController {
         let topOffset: CGFloat = showBanner ? bannerHeight : 0
 
         // Header
-        badge.frame = NSRect(x: pad, y: topOffset + 16, width: 40, height: 40)
-        titleLabel.frame = NSRect(x: pad + 50, y: topOffset + 15, width: 130, height: 20)
-        targetLabel.frame = NSRect(x: pad + 50, y: topOffset + 36, width: 190, height: 17)
+        badge.frame = NSRect(x: pad, y: topOffset + 14, width: 38, height: 38)
         let pillSize = statusPill.intrinsicContentSize
-        statusPill.frame = NSRect(x: panelWidth - pad - pillSize.width, y: topOffset + 17, width: pillSize.width, height: pillSize.height)
-        hint.frame = NSRect(x: pad + 2, y: topOffset + 63, width: contentW - 4, height: 32)
+        statusPill.frame = NSRect(
+            x: panelWidth - pad - pillSize.width,
+            y: topOffset + 14 + floor((38 - pillSize.height) / 2),
+            width: pillSize.width,
+            height: pillSize.height
+        )
+        let headerTextW = max(110, statusPill.frame.minX - (pad + 48) - 8)
+        titleLabel.frame = NSRect(x: pad + 48, y: topOffset + 14, width: headerTextW, height: 19)
+        targetLabel.frame = NSRect(x: pad + 48, y: topOffset + 34, width: headerTextW, height: 16)
+
+        // Optional compact status hint (only when non-live or unavailable)
+        let hasHint = showsHeaderHint(model)
+        hint.isHidden = !hasHint
+        let volY: CGFloat
+        if hasHint {
+            let hintW = contentW - 4
+            let measured = hint.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: hintW, height: 36)).height ?? 16
+            let hintH = min(34, max(16, ceil(measured)))
+            hint.frame = NSRect(x: pad + 2, y: topOffset + 59, width: hintW, height: hintH)
+            volY = hint.frame.maxY + 10
+        } else {
+            volY = topOffset + 64
+        }
 
         // Volume card (compact by default; expands only when error/held needs recovery)
         let hasRecovery = showsRecoveryButton(model)
         recoveryButton.isHidden = !hasRecovery
-        let volH: CGFloat = hasRecovery ? 114 : 76
-        volumeCard.frame = NSRect(x: pad, y: topOffset + 102, width: contentW, height: volH)
-        recoveryButton.frame = NSRect(x: 14, y: 74, width: contentW - 28, height: 28)
+        let volH: CGFloat = hasRecovery ? 106 : 68
+        volumeCard.frame = NSRect(x: pad, y: volY, width: contentW, height: volH)
+        recoveryButton.frame = NSRect(x: 14, y: 68, width: contentW - 28, height: 28)
 
-        // Settings card (dynamic bottom expansion for managed direct toggle, takeover notice & mode comparison card)
-        let settingsY = volumeCard.frame.maxY + 12
-        var sy: CGFloat = 156
+        // Settings card (clean indented sub-row for managed direct, no card-inside-card)
+        let settingsY = volumeCard.frame.maxY + 10
         let showManaged = model.isDellDirectMode
-        managedDirectBox.isHidden = !showManaged
+        managedDirectDivider.isHidden = !showManaged
+        managedDirectRow.isHidden = !showManaged
+        alertRoute.isHidden = showManaged
+
+        var sy: CGFloat
         if showManaged {
-            managedDirectBox.frame = NSRect(x: 12, y: sy, width: contentW - 24, height: 50)
-            sy += 60
+            managedDirectDivider.frame = NSRect(x: 38, y: 121, width: contentW - 52, height: 1)
+            managedDirectRow.frame = NSRect(x: 0, y: 122, width: contentW, height: 48)
+            sy = 172
+        } else {
+            alertRoute.frame = NSRect(x: 38, y: 118, width: contentW - 52, height: 16)
+            sy = 144
         }
+
         let showTakeover = showingAlertTakeoverNotice && model.alerts == .virtual && !model.bypass && !showingAlertHelp
         takeoverNoticeBox.isHidden = !showTakeover
         if showTakeover {
-            takeoverNoticeBox.frame = NSRect(x: 12, y: sy, width: contentW - 24, height: 78)
-            sy += 88
+            takeoverNoticeBox.frame = NSRect(x: 12, y: sy, width: contentW - 24, height: 76)
+            sy += 86
         }
         alertHelpBox.isHidden = !showingAlertHelp
         if showingAlertHelp {
-            alertHelpBox.frame = NSRect(x: 12, y: sy, width: contentW - 24, height: 152)
-            sy += 162
+            alertHelpBox.frame = NSRect(x: 12, y: sy, width: contentW - 24, height: 150)
+            sy += 160
         }
         settingsCard.frame = NSRect(x: pad, y: settingsY, width: contentW, height: sy)
 
-        // Footer
-        let divY = settingsCard.frame.maxY + 12
+        // Main Footer (3 clean actions; Uninstall lives in Connection Details)
+        let divY = settingsCard.frame.maxY + 10
         footerDivider.frame = NSRect(x: pad, y: divY, width: contentW, height: 1)
-        let btnY = divY + 10
-        moreButton.frame = NSRect(x: pad - 4, y: btnY, width: 78, height: 28)
-        updateButton.frame = NSRect(x: pad + 78, y: btnY, width: 88, height: 28)
-        removeButton.frame = NSRect(x: pad + 170, y: btnY, width: 54, height: 28)
-        quit.frame = NSRect(x: panelWidth - pad - 92, y: btnY, width: 96, height: 28)
+        let btnY = divY + 8
+        let moreW = max(64, ceil(moreButton.intrinsicContentSize.width) + 14)
+        let updateW = max(68, ceil(updateButton.intrinsicContentSize.width) + 14)
+        let quitW = max(76, ceil(quit.intrinsicContentSize.width) + 14)
+        moreButton.frame = NSRect(x: pad - 6, y: btnY, width: moreW, height: 26)
+        updateButton.frame = NSRect(x: moreButton.frame.maxX + 4, y: btnY, width: updateW, height: 26)
+        quit.frame = NSRect(x: panelWidth - pad + 6 - quitW, y: btnY, width: quitW, height: 26)
 
-        let mainH = btnY + 38
-        let detailsH: CGFloat = detailsIssueCard.isHidden ? 386 : 464
+        let mainH = btnY + 36
+
+        // Details footer layout
+        let detailsDivY: CGFloat = detailsIssueCard.isHidden ? 338 : 420
+        detailsFooterDivider.frame = NSRect(x: pad, y: detailsDivY, width: contentW, height: 1)
+        let detailsBtnY = detailsDivY + 8
+        let removeW = max(56, ceil(removeButton.intrinsicContentSize.width) + 14)
+        removeButton.frame = NSRect(x: panelWidth - pad + 6 - removeW, y: detailsBtnY, width: removeW, height: 26)
+        detailsVersion.frame = NSRect(x: pad, y: detailsBtnY + 5, width: max(120, removeButton.frame.minX - pad - 8), height: 16)
+        let detailsH = detailsBtnY + 36
+
         let totalH = showingDetails ? detailsH : mainH
-        detailsVersion.frame = NSRect(x: pad, y: detailsH - 30, width: contentW, height: 18)
-
-        view.frame = NSRect(x: 0, y: 0, width: panelWidth, height: totalH)
-        mainContainer.frame = NSRect(x: 0, y: 0, width: panelWidth, height: totalH)
-        detailsContainer.frame = NSRect(x: 0, y: 0, width: panelWidth, height: totalH)
-        preferredContentSize = NSSize(width: panelWidth, height: totalH)
+        let targetSize = NSSize(width: panelWidth, height: totalH)
+        view.frame = NSRect(origin: .zero, size: targetSize)
+        mainContainer.frame = NSRect(origin: .zero, size: targetSize)
+        detailsContainer.frame = NSRect(origin: .zero, size: targetSize)
+        if preferredContentSize != targetSize {
+            preferredContentSize = targetSize
+            onSizeChange?(targetSize)
+        }
     }
 
     private func buildMainView() {
@@ -529,8 +748,9 @@ final class AudioPanel: NSViewController {
         }
 
         // --- Header ---
-        styleLabel(titleLabel, 15.5, .semibold)
-        styleLabel(targetLabel, 12, .medium, .secondaryLabelColor)
+        styleLabel(titleLabel, 15, .semibold)
+        styleLabel(targetLabel, 12, .regular, .secondaryLabelColor)
+        targetLabel.lineBreakMode = .byTruncatingTail
         styleLabel(hint, 11.5, .regular, .secondaryLabelColor)
         hint.maximumNumberOfLines = 2
         hint.lineBreakMode = .byTruncatingTail
@@ -539,23 +759,23 @@ final class AudioPanel: NSViewController {
         // --- Card 1: Volume ---
         mainContainer.addSubview(volumeCard)
 
-        styleLabel(caption, 12.5, .medium)
-        caption.frame = NSRect(x: 14, y: 12, width: 210, height: 18)
+        styleLabel(caption, 12, .medium)
+        caption.frame = NSRect(x: 14, y: 10, width: 210, height: 17)
         volumeCard.addSubview(caption)
 
         percent.alignment = .right
         percent.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         percent.textColor = .labelColor
-        percent.frame = NSRect(x: contentW - 94, y: 12, width: 80, height: 18)
+        percent.frame = NSRect(x: contentW - 94, y: 10, width: 80, height: 17)
         volumeCard.addSubview(percent)
 
         mute.title = ""
         mute.isBordered = false
         mute.imagePosition = .imageOnly
-        mute.cornerRadius = 8
+        mute.cornerRadius = 7
         mute.target = self
         mute.action = #selector(toggle)
-        mute.frame = NSRect(x: 8, y: 36, width: 30, height: 28)
+        mute.frame = NSRect(x: 8, y: 32, width: 28, height: 28)
         volumeCard.addSubview(mute)
 
         volume.target = self
@@ -563,7 +783,7 @@ final class AudioPanel: NSViewController {
         volume.isContinuous = true
         volume.altIncrementValue = 0.01
         volume.setAccessibilityLabel("DellAudio 音量")
-        volume.frame = NSRect(x: 42, y: 38, width: contentW - 56, height: 24)
+        volume.frame = NSRect(x: 40, y: 34, width: contentW - 54, height: 24)
         volumeCard.addSubview(volume)
 
         recoveryButton.bezelStyle = .rounded
@@ -583,41 +803,41 @@ final class AudioPanel: NSViewController {
             settingsCard.addSubview(iv)
         }
 
-        // Row 1: Login item
-        rowIcon("power.circle", 16)
+        // Row 1: Login item (40pt height)
+        rowIcon("power.circle", 12)
         let login = NSTextField(labelWithString: "登录时启动")
         styleLabel(login, 13, .medium)
-        login.frame = NSRect(x: 38, y: 15, width: 200, height: 19)
+        login.frame = NSRect(x: 38, y: 11, width: 200, height: 18)
         settingsCard.addSubview(login)
         startup.controlSize = .small
         startup.target = self
         startup.action = #selector(autoStart)
         startup.setAccessibilityLabel("登录时启动 DellAudio")
-        startup.frame = NSRect(x: contentW - 52, y: 14, width: 38, height: 22)
+        startup.frame = NSRect(x: contentW - 52, y: 9, width: 38, height: 22)
         settingsCard.addSubview(startup)
 
-        settingsCard.addSubview(CardDivider(frame: NSRect(x: 38, y: 48, width: contentW - 52, height: 1)))
+        settingsCard.addSubview(CardDivider(frame: NSRect(x: 38, y: 40, width: contentW - 52, height: 1)))
 
-        // Row 2: Auto takeover
-        rowIcon("display", 64)
+        // Row 2: Auto takeover (40pt height)
+        rowIcon("display", 52)
         let takeover = NSTextField(labelWithString: "自动接管戴尔显示器")
         styleLabel(takeover, 13, .medium)
-        takeover.frame = NSRect(x: 38, y: 63, width: 210, height: 19)
+        takeover.frame = NSRect(x: 38, y: 51, width: 210, height: 18)
         settingsCard.addSubview(takeover)
         automatic.controlSize = .small
         automatic.target = self
         automatic.action = #selector(autoRoute)
         automatic.toolTip = "选中绑定的戴尔时切到 DellAudio。切换前可能短暂直出。"
         automatic.setAccessibilityLabel(takeover.stringValue)
-        automatic.frame = NSRect(x: contentW - 52, y: 62, width: 38, height: 22)
+        automatic.frame = NSRect(x: contentW - 52, y: 49, width: 38, height: 22)
         settingsCard.addSubview(automatic)
 
-        settingsCard.addSubview(CardDivider(frame: NSRect(x: 38, y: 96, width: contentW - 52, height: 1)))
+        settingsCard.addSubview(CardDivider(frame: NSRect(x: 38, y: 80, width: contentW - 52, height: 1)))
 
-        // Row 3: System alerts picker + info toggle + status line
-        rowIcon("bell", 112)
+        // Row 3: System alerts picker + info toggle
+        rowIcon("bell", 93)
         styleLabel(notification, 13, .medium)
-        notification.frame = NSRect(x: 38, y: 109, width: 70, height: 19)
+        notification.frame = NSRect(x: 38, y: 92, width: 68, height: 18)
         settingsCard.addSubview(notification)
 
         alertInfoButton.title = ""
@@ -628,44 +848,46 @@ final class AudioPanel: NSViewController {
         alertInfoButton.action = #selector(toggleAlertHelp)
         alertInfoButton.toolTip = "查看「DellAudio 接管」与「直通 / 其他设备」的区别"
         alertInfoButton.setAccessibilityLabel("系统提示音模式说明")
-        alertInfoButton.frame = NSRect(x: 106, y: 107, width: 22, height: 22)
+        alertInfoButton.frame = NSRect(x: 105, y: 90, width: 22, height: 22)
         settingsCard.addSubview(alertInfoButton)
 
+        alertPicker.isBordered = false
         alertPicker.controlSize = .small
         alertPicker.font = .systemFont(ofSize: 12, weight: .medium)
         alertPicker.target = self
         alertPicker.action = #selector(alertDeviceChanged(_:))
         alertPicker.setAccessibilityLabel("系统提示音输出设备")
-        alertPicker.frame = NSRect(x: contentW - 14 - 166, y: 107, width: 166, height: 24)
+        alertPicker.frame = NSRect(x: contentW - 14 - 168, y: 89, width: 168, height: 24)
         settingsCard.addSubview(alertPicker)
 
-        styleLabel(alertRoute, 11, .regular, .secondaryLabelColor)
+        styleLabel(alertRoute, 11.5, .regular, .secondaryLabelColor)
         alertRoute.lineBreakMode = .byTruncatingTail
-        alertRoute.frame = NSRect(x: 38, y: 133, width: contentW - 52, height: 16)
+        alertRoute.frame = NSRect(x: 38, y: 118, width: contentW - 52, height: 16)
         settingsCard.addSubview(alertRoute)
 
-        // Managed direct sub-card (shown when alert output is Dell direct, distinguishing managed vs macOS Settings)
-        managedDirectBox.subtle = true
-        let managedW = contentW - 24
-        managedDirectTitle.font = .systemFont(ofSize: 12, weight: .semibold)
-        managedDirectTitle.textColor = .labelColor
-        managedDirectTitle.frame = NSRect(x: 10, y: 8, width: managedW - 64, height: 16)
-        managedDirectBox.addSubview(managedDirectTitle)
+        // Managed direct indented sub-row (strictly aligned with rows above, no nested box)
+        managedDirectDivider.isHidden = true
+        settingsCard.addSubview(managedDirectDivider)
 
-        managedDirectSubtitle.font = .systemFont(ofSize: 11)
+        managedDirectTitle.font = .systemFont(ofSize: 12.5, weight: .medium)
+        managedDirectTitle.textColor = .labelColor
+        managedDirectTitle.frame = NSRect(x: 38, y: 7, width: contentW - 96, height: 16)
+        managedDirectRow.addSubview(managedDirectTitle)
+
+        managedDirectSubtitle.font = .systemFont(ofSize: 11.5)
         managedDirectSubtitle.textColor = .secondaryLabelColor
         managedDirectSubtitle.lineBreakMode = .byTruncatingTail
-        managedDirectSubtitle.frame = NSRect(x: 10, y: 26, width: managedW - 64, height: 16)
-        managedDirectBox.addSubview(managedDirectSubtitle)
+        managedDirectSubtitle.frame = NSRect(x: 38, y: 25, width: contentW - 96, height: 16)
+        managedDirectRow.addSubview(managedDirectSubtitle)
 
         managedDirectSwitch.controlSize = .small
         managedDirectSwitch.target = self
         managedDirectSwitch.action = #selector(managedDirectChanged)
         managedDirectSwitch.setAccessibilityLabel("受管直通")
-        managedDirectSwitch.frame = NSRect(x: managedW - 48, y: 14, width: 38, height: 22)
-        managedDirectBox.addSubview(managedDirectSwitch)
-        managedDirectBox.isHidden = true
-        settingsCard.addSubview(managedDirectBox)
+        managedDirectSwitch.frame = NSRect(x: contentW - 52, y: 13, width: 38, height: 22)
+        managedDirectRow.addSubview(managedDirectSwitch)
+        managedDirectRow.isHidden = true
+        settingsCard.addSubview(managedDirectRow)
 
         // Inline takeover notice box (auto-shown when switching alerts to DellAudio)
         takeoverNoticeBox.tint = .controlAccentColor
@@ -688,7 +910,7 @@ final class AudioPanel: NSViewController {
         let noticeBody = NSTextField(wrappingLabelWithString: "提示音现跟随音量与静音控制；静默 3 秒休眠后，极短提示音在唤醒瞬间可能播放不全，如需完整播放可改选其他设备。")
         noticeBody.font = .systemFont(ofSize: 11)
         noticeBody.textColor = .secondaryLabelColor
-        noticeBody.frame = NSRect(x: 10, y: 26, width: noticeW - 20, height: 46)
+        noticeBody.frame = NSRect(x: 10, y: 26, width: noticeW - 20, height: 44)
         takeoverNoticeBox.addSubview(noticeBody)
         takeoverNoticeBox.isHidden = true
         settingsCard.addSubview(takeoverNoticeBox)
@@ -727,7 +949,7 @@ final class AudioPanel: NSViewController {
             field.attributedStringValue = attr
             field.frame = NSRect(x: 22, y: hy, width: helpW - 32, height: 36)
             alertHelpBox.addSubview(field)
-            hy += 39
+            hy += 38
         }
         alertHelpBox.isHidden = true
         settingsCard.addSubview(alertHelpBox)
@@ -745,11 +967,9 @@ final class AudioPanel: NSViewController {
             if let hb = b as? HoverButton { hb.cornerRadius = 6 }
             mainContainer.addSubview(b)
         }
-        footerAction(moreButton, "连接详情…", #selector(info))
-        footerAction(updateButton, "应用更新…", #selector(updateSettings))
-        footerAction(removeButton, "卸载…", #selector(removeApp))
+        footerAction(moreButton, "连接详情", #selector(info))
+        footerAction(updateButton, "检查更新", #selector(updateSettings))
         footerAction(quit, "退出", #selector(quitApp))
-        removeButton.setAccessibilityLabel("卸载 DellAudio")
     }
 
     private func buildDetailsView() {
@@ -765,26 +985,29 @@ final class AudioPanel: NSViewController {
         back.contentTintColor = .controlAccentColor
         back.target = self
         back.action = #selector(backToMain)
-        back.frame = NSRect(x: pad - 4, y: 14, width: 64, height: 26)
+        back.frame = NSRect(x: pad - 6, y: 12, width: 62, height: 26)
         detailsContainer.addSubview(back)
 
         let title = NSTextField(labelWithString: "连接详情")
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
+        title.font = .systemFont(ofSize: 13.5, weight: .semibold)
         title.alignment = .center
-        title.frame = NSRect(x: 90, y: 17, width: panelWidth - 180, height: 20)
+        title.frame = NSRect(x: 86, y: 15, width: panelWidth - 172, height: 20)
         detailsContainer.addSubview(title)
 
-        detailsCopyButton.bezelStyle = .rounded
-        detailsCopyButton.controlSize = .small
+        detailsCopyButton.isBordered = false
         detailsCopyButton.title = "复制诊断"
+        detailsCopyButton.image = tintedSymbol("doc.on.doc", size: 10.5, weight: .medium)
+        detailsCopyButton.imagePosition = .imageLeading
+        detailsCopyButton.imageHugsTitle = true
         detailsCopyButton.font = .systemFont(ofSize: 11.5, weight: .medium)
+        detailsCopyButton.pillColor = .controlAccentColor
         detailsCopyButton.target = self
         detailsCopyButton.action = #selector(copyDiagnostics)
-        detailsCopyButton.frame = NSRect(x: panelWidth - pad - 74, y: 15, width: 74, height: 24)
+        detailsCopyButton.frame = NSRect(x: panelWidth - pad - 82, y: 13, width: 82, height: 24)
         detailsContainer.addSubview(detailsCopyButton)
 
-        // Overview card
-        let infoCard = PanelCard(frame: NSRect(x: pad, y: 52, width: contentW, height: 116))
+        // Structured Key-Value Overview card
+        let infoCard = PanelCard(frame: NSRect(x: pad, y: 48, width: contentW, height: 124))
         let devLabel = NSTextField(labelWithString: Build.targetName)
         devLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         devLabel.frame = NSRect(x: 14, y: 12, width: 200, height: 20)
@@ -793,62 +1016,106 @@ final class AudioPanel: NSViewController {
         detailsStagePill.frame = NSRect(x: contentW - 100, y: 11, width: 86, height: 22)
         infoCard.addSubview(detailsStagePill)
 
-        detailsSummary.font = .systemFont(ofSize: 12)
-        detailsSummary.textColor = .secondaryLabelColor
-        detailsSummary.maximumNumberOfLines = 4
-        detailsSummary.frame = NSRect(x: 14, y: 40, width: contentW - 28, height: 66)
-        infoCard.addSubview(detailsSummary)
+        infoCard.addSubview(CardDivider(frame: NSRect(x: 14, y: 42, width: contentW - 28, height: 1)))
+
+        let kvRows: [(String, NSTextField, CGFloat)] = [
+            ("音频格式", detailsFormatValue, 52),
+            ("转发通道", detailsChannelValue, 74),
+            ("提示音路由", detailsAlertValue, 96),
+        ]
+        for (k, valField, y) in kvRows {
+            let keyLabel = NSTextField(labelWithString: k)
+            keyLabel.font = .systemFont(ofSize: 12, weight: .regular)
+            keyLabel.textColor = .secondaryLabelColor
+            keyLabel.frame = NSRect(x: 14, y: y, width: 68, height: 16)
+            infoCard.addSubview(keyLabel)
+
+            valField.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            valField.textColor = .labelColor
+            valField.alignment = .right
+            valField.lineBreakMode = .byTruncatingTail
+            valField.frame = NSRect(x: 86, y: y, width: contentW - 100, height: 16)
+            infoCard.addSubview(valField)
+        }
         detailsContainer.addSubview(infoCard)
 
-        // Metrics card (2 x 3 grid)
-        let metricCard = PanelCard(frame: NSRect(x: pad, y: 180, width: contentW, height: 152))
-        let metricTitle = NSTextField(labelWithString: "本次连接音频计数（每 10 秒采样）")
-        metricTitle.font = .systemFont(ofSize: 11.5, weight: .medium)
-        metricTitle.textColor = .secondaryLabelColor
-        metricTitle.frame = NSRect(x: 14, y: 12, width: contentW - 28, height: 16)
+        // Metrics card (2 x 3 tiles)
+        let metricCard = PanelCard(frame: NSRect(x: pad, y: 182, width: contentW, height: 146))
+        let metricTitle = NSTextField(labelWithString: "音频计数")
+        metricTitle.font = .systemFont(ofSize: 12, weight: .medium)
+        metricTitle.textColor = .labelColor
+        metricTitle.frame = NSRect(x: 14, y: 11, width: 120, height: 16)
         metricCard.addSubview(metricTitle)
 
+        let sampleNote = NSTextField(labelWithString: "每 10 秒采样")
+        sampleNote.font = .systemFont(ofSize: 11, weight: .regular)
+        sampleNote.textColor = .tertiaryLabelColor
+        sampleNote.alignment = .right
+        sampleNote.frame = NSRect(x: contentW - 114, y: 11, width: 100, height: 16)
+        metricCard.addSubview(sampleNote)
+
         let titles = ["已渲染帧", "欠载次数", "时钟重置", "丢弃帧数", "异常次数", "削波次数"]
-        let cellW = (contentW - 28) / 3
+        let gap: CGFloat = 6
+        let cellW = floor((contentW - 28 - gap * 2) / 3)
+        let cellH: CGFloat = 48
         for i in 0..<6 {
             let col = CGFloat(i % 3)
             let row = CGFloat(i / 3)
-            let x = 14 + col * cellW
-            let y = 38 + row * 54
+            let x = 14 + col * (cellW + gap)
+            let y = 35 + row * (cellH + gap)
+            let tile = detailsMetricTiles[i]
+            tile.frame = NSRect(x: x, y: y, width: cellW, height: cellH)
+
             let val = detailsMetrics[i]
-            val.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+            val.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
             val.textColor = .labelColor
-            val.frame = NSRect(x: x, y: y, width: cellW - 6, height: 22)
-            metricCard.addSubview(val)
+            val.lineBreakMode = .byTruncatingTail
+            val.frame = NSRect(x: 8, y: 6, width: cellW - 16, height: 20)
+            tile.addSubview(val)
 
             let cap = NSTextField(labelWithString: titles[i])
             cap.font = .systemFont(ofSize: 11)
             cap.textColor = .secondaryLabelColor
-            cap.frame = NSRect(x: x, y: y + 23, width: cellW - 6, height: 15)
-            metricCard.addSubview(cap)
+            cap.frame = NSRect(x: 8, y: 27, width: cellW - 16, height: 14)
+            tile.addSubview(cap)
+
+            metricCard.addSubview(tile)
         }
         detailsContainer.addSubview(metricCard)
 
         // Last issue card (shown only when non-empty)
-        detailsIssueCard.frame = NSRect(x: pad, y: 344, width: contentW, height: 74)
+        detailsIssueCard.frame = NSRect(x: pad, y: 338, width: contentW, height: 72)
         let issueTitle = NSTextField(labelWithString: "最近一次提示")
         issueTitle.font = .systemFont(ofSize: 11.5, weight: .semibold)
         issueTitle.textColor = .systemOrange
-        issueTitle.frame = NSRect(x: 14, y: 10, width: contentW - 28, height: 16)
+        issueTitle.frame = NSRect(x: 14, y: 9, width: contentW - 28, height: 16)
         detailsIssueCard.addSubview(issueTitle)
         detailsIssueLabel.font = .systemFont(ofSize: 11.5)
         detailsIssueLabel.textColor = .labelColor
         detailsIssueLabel.maximumNumberOfLines = 2
-        detailsIssueLabel.frame = NSRect(x: 14, y: 30, width: contentW - 28, height: 34)
+        detailsIssueLabel.frame = NSRect(x: 14, y: 28, width: contentW - 28, height: 34)
         detailsIssueCard.addSubview(detailsIssueLabel)
         detailsIssueCard.isHidden = true
         detailsContainer.addSubview(detailsIssueCard)
 
-        // Version footer
+        // Details Footer: Short version on left + Uninstall on right
+        detailsContainer.addSubview(detailsFooterDivider)
+
         detailsVersion.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         detailsVersion.textColor = .tertiaryLabelColor
-        detailsVersion.alignment = .center
+        detailsVersion.lineBreakMode = .byTruncatingTail
         detailsContainer.addSubview(detailsVersion)
+
+        removeButton.isBordered = false
+        removeButton.title = "卸载…"
+        removeButton.font = .systemFont(ofSize: 12, weight: .medium)
+        removeButton.contentTintColor = .secondaryLabelColor
+        removeButton.hoverTintColor = .systemRed
+        removeButton.cornerRadius = 6
+        removeButton.target = self
+        removeButton.action = #selector(removeApp)
+        removeButton.setAccessibilityLabel("卸载 DellAudio")
+        detailsContainer.addSubview(removeButton)
     }
 
     private func stageColor(_ stage: Stage) -> NSColor {
@@ -869,6 +1136,7 @@ final class AudioPanel: NSViewController {
 
     private func renderUpdateButton() {
         updateButton.contentTintColor = updateHighlight ? .controlAccentColor : .secondaryLabelColor
+        updateLayout()
     }
 
     private func rebuildAlertMenu(_ m: MenuState) {
@@ -943,6 +1211,8 @@ final class AudioPanel: NSViewController {
         statusPill.color = color
         statusPill.text = m.stage.rawValue
 
+        let targetName = Build.targetName.isEmpty ? "Dell Display" : Build.targetName
+        targetLabel.stringValue = (m.stage == .live && !m.unavailable) ? "\(targetName) · 48 kHz" : targetName
         hint.stringValue = m.detail
         hint.toolTip = m.detail
 
@@ -958,7 +1228,7 @@ final class AudioPanel: NSViewController {
             volume.floatValue = m.level.scalar
             percent.stringValue = m.first ? (m.level.muted ? "静音" : m.percentage) : m.percentage
         }
-        volume.modernCell?.fillColor = color
+        volume.modernCell?.fillColor = .controlAccentColor
         volume.modernCell?.mutedAppearance = m.level.muted || m.level.scalar == 0
         volume.needsDisplay = true
 
@@ -975,8 +1245,8 @@ final class AudioPanel: NSViewController {
         } else {
             speakerSymbol = "speaker.wave.3.fill"
         }
-        mute.image = NSImage(systemSymbolName: speakerSymbol, accessibilityDescription: muteLabel)
-        mute.contentTintColor = m.level.muted ? .systemTeal : .secondaryLabelColor
+        let iconColor: NSColor = m.level.muted ? .controlAccentColor : .secondaryLabelColor
+        mute.image = tintedSymbol(speakerSymbol, size: 13.5, weight: .medium, color: iconColor)
         mute.setAccessibilityLabel(muteLabel)
         mute.toolTip = muteLabel
         mute.isEnabled = m.active
@@ -996,12 +1266,22 @@ final class AudioPanel: NSViewController {
         alertRoute.stringValue = m.alertDescription
         alertRoute.toolTip = m.alertDescription
         if m.isDellDirectMode {
-            alertRoute.textColor = .systemOrange
             showingAlertTakeoverNotice = false
-            managedDirectTitle.stringValue = m.managedDirectOn ? "受管直通 · 已开启" : "受管直通 · 已关闭"
-            managedDirectSubtitle.stringValue = m.managedDirectOn
-                ? "静音或掉线时收回，系统改选后自动纠正"
-                : "由系统声音设置直通，不跟随媒体静音"
+            managedDirectTitle.stringValue = "受管直通"
+            if m.managedDirectOn {
+                if !m.active {
+                    managedDirectSubtitle.stringValue = "转发恢复后生效，掉线自动收回"
+                } else if m.level.quiet {
+                    managedDirectSubtitle.stringValue = "已随媒体静音，恢复音量后直通"
+                } else {
+                    managedDirectSubtitle.stringValue = "跟随媒体静音，掉线自动收回"
+                }
+                managedDirectSubtitle.textColor = .secondaryLabelColor
+            } else {
+                managedDirectSubtitle.stringValue = "系统直通 · 不跟随媒体静音"
+                managedDirectSubtitle.textColor = amberTextColor()
+            }
+            managedDirectSubtitle.toolTip = m.alertDescription
             managedDirectSwitch.state = m.managedDirectOn ? .on : .off
             managedDirectSwitch.isEnabled = m.canToggleManagedDirect
             managedDirectSwitch.toolTip = m.managedDirectOn
@@ -1036,17 +1316,50 @@ final class AudioPanel: NSViewController {
         let psz = detailsStagePill.intrinsicContentSize
         detailsStagePill.frame = NSRect(x: panelWidth - 32 - 14 - psz.width, y: 11, width: psz.width, height: psz.height)
 
-        let live = m.active ? (x.idle ? "空闲，已释放物理输出" : "转发已连接") : "转发已停止"
-        let size = m.physicalFrames > 0 ? " · 每块 \(m.physicalFrames) 帧" : ""
-        detailsSummary.stringValue = "仅绑定 \(Build.targetName) · 48 kHz 双声道\n\(live)\(size)\n\(m.detail)"
+        let blockText = m.physicalFrames > 0 ? " · \(m.physicalFrames) 帧" : ""
+        detailsFormatValue.stringValue = "48 kHz · 双声道\(blockText)"
+
+        let channelText: String
+        if m.active {
+            channelText = x.idle ? "空闲 · 已释放物理输出" : "运行中"
+        } else {
+            channelText = "已停止"
+        }
+        detailsChannelValue.stringValue = channelText
+        detailsChannelValue.toolTip = m.detail
+
+        detailsAlertValue.stringValue = m.alertDescription
+        detailsAlertValue.toolTip = m.alertDescription
 
         let values = [x.frames, x.underruns, x.resets, x.discarded, x.invalid, x.clipped]
+        let anomalyIndices: Set<Int> = [1, 2, 4, 5]
         for (idx, val) in values.enumerated() {
-            detailsMetrics[idx].stringValue = "\(val)"
+            let field = detailsMetrics[idx]
+            let tile = detailsMetricTiles[idx]
+            if idx == 0 {
+                field.stringValue = compactCount(val, threshold: 10_000)
+                let tip = "精确值：\(groupedNumber(val)) 帧\(durationHint(frames: val))"
+                tile.toolTip = tip
+                field.toolTip = tip
+            } else {
+                field.stringValue = compactCount(val, threshold: 1_000_000)
+                let tip = groupedNumber(val)
+                tile.toolTip = tip
+                field.toolTip = tip
+            }
+            if val == 0 {
+                field.textColor = .tertiaryLabelColor
+            } else if anomalyIndices.contains(idx) {
+                field.textColor = amberTextColor()
+            } else {
+                field.textColor = .labelColor
+            }
         }
+
         detailsIssueCard.isHidden = m.lastIssue.isEmpty
         detailsIssueLabel.stringValue = m.lastIssue
-        detailsVersion.stringValue = versionText.isEmpty ? "DellAudio" : "DellAudio \(versionText)"
+        detailsVersion.stringValue = shortVersionDisplay(versionText)
+        detailsVersion.toolTip = versionText.isEmpty ? "DellAudio" : "DellAudio \(versionText)"
     }
 
     private func diagnosticsReport() -> String {
@@ -1168,9 +1481,16 @@ final class AudioPanel: NSViewController {
     @objc private func copyDiagnostics() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(diagnosticsReport(), forType: .string)
-        detailsCopyButton.title = "已复制 ✓"
+        detailsCopyButton.title = "已复制"
+        detailsCopyButton.image = tintedSymbol("checkmark", size: 10.5, weight: .semibold)
+        detailsCopyButton.pillColor = stageColor(.live)
         copyResetWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.detailsCopyButton.title = "复制诊断" }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.detailsCopyButton.title = "复制诊断"
+            self.detailsCopyButton.image = tintedSymbol("doc.on.doc", size: 10.5, weight: .medium)
+            self.detailsCopyButton.pillColor = .controlAccentColor
+        }
         copyResetWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }

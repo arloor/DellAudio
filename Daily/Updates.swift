@@ -201,7 +201,7 @@ private func fallbackUpdateIcon() -> NSImage {
     }
 
     private func render() {
-        let title = ready ? "● 更新就绪" : (package != nil ? "● 发现更新" : "应用更新…")
+        let title = ready ? "● 更新就绪" : (package != nil ? "● 发现更新" : "检查更新")
         notify?(title)
         notifyHighlight?(ready || package != nil)
         guard window != nil else { return }

@@ -59,6 +59,12 @@ private func installedController() throws -> Controller {
         popover.contentViewController = panel
         popover.behavior = .transient
         popover.animates = true
+        panel.onSizeChange = { [weak self] size in
+            guard let self else { return }
+            if self.popover.contentSize != size {
+                self.popover.contentSize = size
+            }
+        }
         refresh(MenuState())
         panel.diagnostics = { [weak self] in self?.panel.showDetails() }
         panel.soundSettings = { [weak self] in self?.openSoundSettings() }
@@ -85,7 +91,9 @@ private func installedController() throws -> Controller {
             self?.popover.performClose(nil)
             self?.updates.show()
         }
-        updates.notify = { [weak self] in self?.panel.updateButton.title = $0 }
+        updates.notify = { [weak self] title in
+            self?.panel.setUpdateTitle(title)
+        }
         updates.notifyHighlight = { [weak self] in self?.panel.updateHighlight = $0 }
         updates.openSoundSettings = { [weak self] in self?.openSoundSettings() }
         updates.readiness = { [weak self] in
@@ -157,6 +165,7 @@ private func installedController() throws -> Controller {
     private func show() {
         guard !terminating, !showingAlert, let button = item?.button else { return }
         panel.showMain()
+        popover.contentSize = panel.preferredContentSize
         controller?.send(.refresh)
         NSApp.activate()
         if !popover.isShown {

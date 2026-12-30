@@ -39,7 +39,9 @@ private func allDescendants(of root: NSView) -> [NSView] {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         let panel = AudioPanel()
-        panel.versionText = "0.1.0 · fixture"
+        panel.versionText = "0.1.0-alpha.1 · 20261230T084250.87676ab"
+        var lastReportedSize = NSSize.zero
+        panel.onSizeChange = { size in lastReportedSize = size }
         let view = panel.view
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -98,10 +100,14 @@ private func allDescendants(of root: NSView) -> [NSView] {
                 window.displayIfNeeded()
                 let visible = visibleDescendants(of: view)
                 let fields = visible.compactMap { $0 as? NSTextField }
-                precondition(fields.contains { $0.stringValue == Build.targetName })
-                precondition(fields.contains {
-                    $0.stringValue == m.alertDescription && $0.intrinsicContentSize.width <= $0.frame.width + 2
-                })
+                precondition(fields.contains { $0.stringValue.hasPrefix(Build.targetName) })
+                if m.isDellDirectMode {
+                    precondition(fields.contains { $0.stringValue == "受管直通" })
+                } else {
+                    precondition(fields.contains {
+                        $0.stringValue == m.alertDescription && $0.intrinsicContentSize.width <= $0.frame.width + 2
+                    })
+                }
                 let buttons = visible.compactMap { $0 as? NSButton }
                 let expectRecovery = stage == .error || stage == .held
                 let recoveryTitle = stage == .error ? "重试连接" : "恢复连接"
@@ -137,17 +143,45 @@ private func allDescendants(of root: NSView) -> [NSView] {
                 try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: file))
             }
 
-            // Render inline details subview screenshot
+            // Render inline details subview screenshot with realistic counters
+            var detailModel = MenuState()
+            detailModel.stage = .live
+            detailModel.detail = "系统提示音直达戴尔 · 独立音量"
+            detailModel.active = true
+            detailModel.startup = true
+            detailModel.usesVirtual = true
+            detailModel.alerts = .display
+            detailModel.alertUID = "fixture.dell"
+            detailModel.alertName = Build.targetName
+            detailModel.bypass = true
+            detailModel.alertDevices = sampleDevices
+            detailModel.level = Level(scalar: 0.75, muted: false)
+            detailModel.physicalFrames = 512
+            detailModel.stats = RenderStats(frames: 72_014_874, underruns: 11, resets: 0, discarded: 3439, clipped: 0, invalid: 0, idle: false)
+            panel.model = detailModel
             panel.showDetails()
+            precondition(lastReportedSize == view.bounds.size)
             surface.frame = view.bounds
             window.setContentSize(view.bounds.size)
             window.displayIfNeeded()
+            let detailVisible = visibleDescendants(of: view)
+            let detailFields = detailVisible.compactMap { $0 as? NSTextField }
+            precondition(detailFields.contains { $0.stringValue == "72.0M" })
+            precondition(detailFields.contains { $0.stringValue == "3,439" })
+            precondition(detailFields.contains { $0.stringValue == "v0.1.0-alpha.1 (87676ab)" })
+            for v in detailVisible {
+                if let p = v.superview {
+                    precondition(p.bounds.insetBy(dx: -1, dy: -1).contains(v.frame),
+                                 "details child \(v.frame) outside parent \(p.bounds)")
+                }
+            }
             let detailsRep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
             surface.cacheDisplay(in: surface.bounds, to: detailsRep)
             try detailsRep.representation(using: .png, properties: [:])!.write(
                 to: URL(fileURLWithPath: "build/tests/panel-details-\(dark ? "dark" : "light").png")
             )
             panel.showMain()
+            precondition(lastReportedSize == view.bounds.size)
         }
 
         let expected = ["toggleMute", "toggleMute", "resume", "resume", "toggleMute"]
@@ -241,18 +275,25 @@ private func allDescendants(of root: NSView) -> [NSView] {
             )
         }
 
+        // Close help box before capturing compact managed-direct state
+        _ = infoBtn.sendAction(infoBtn.action, to: infoBtn.target)
+
         // 5. Managed direct sub-row: unmanaged (system settings) vs managed (DellAudio)
         let managedSwitch = controls[2]
         state.alerts = .display
         state.alertUID = "fixture.dell"
         state.alertName = Build.targetName
         state.bypass = false
+        state.level = Level(scalar: 0.75, muted: false)
         panel.model = state
         surface.frame = view.bounds
         window.setContentSize(view.bounds.size)
         window.displayIfNeeded()
         precondition(visibleDescendants(of: view).compactMap { $0 as? NSTextField }.contains {
-            $0.stringValue == "受管直通 · 已关闭"
+            $0.stringValue == "受管直通"
+        })
+        precondition(visibleDescendants(of: view).compactMap { $0 as? NSTextField }.contains {
+            $0.stringValue == "系统直通 · 不跟随媒体静音"
         })
         precondition(managedSwitch.state == .off && managedSwitch.isEnabled)
         managedSwitch.state = .on
@@ -261,19 +302,25 @@ private func allDescendants(of root: NSView) -> [NSView] {
 
         state.bypass = true
         panel.model = state
-        window.appearance = NSAppearance(named: .aqua)
-        surface.frame = view.bounds
-        window.setContentSize(view.bounds.size)
-        window.displayIfNeeded()
-        precondition(visibleDescendants(of: view).compactMap { $0 as? NSTextField }.contains {
-            $0.stringValue == "受管直通 · 已开启"
-        })
-        precondition(managedSwitch.state == .on && managedSwitch.isEnabled)
-        let managedRep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
-        surface.cacheDisplay(in: surface.bounds, to: managedRep)
-        try managedRep.representation(using: .png, properties: [:])!.write(
-            to: URL(fileURLWithPath: "build/tests/panel-managed-direct-light.png")
-        )
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            surface.frame = view.bounds
+            window.setContentSize(view.bounds.size)
+            window.displayIfNeeded()
+            precondition(visibleDescendants(of: view).compactMap { $0 as? NSTextField }.contains {
+                $0.stringValue == "跟随媒体静音，掉线自动收回"
+            })
+            precondition(managedSwitch.state == .on && managedSwitch.isEnabled)
+            let sw0 = controls[0].convert(controls[0].bounds, to: view).maxX
+            let sw1 = controls[1].convert(controls[1].bounds, to: view).maxX
+            let sw2 = controls[2].convert(controls[2].bounds, to: view).maxX
+            precondition(abs(sw0 - sw1) < 0.5 && abs(sw1 - sw2) < 0.5, "switches misaligned: \(sw0), \(sw1), \(sw2)")
+            let managedRep = surface.bitmapImageRepForCachingDisplay(in: surface.bounds)!
+            surface.cacheDisplay(in: surface.bounds, to: managedRep)
+            try managedRep.representation(using: .png, properties: [:])!.write(
+                to: URL(fileURLWithPath: "build/tests/panel-managed-direct-\(dark ? "dark" : "light").png")
+            )
+        }
         managedSwitch.state = .off
         _ = managedSwitch.sendAction(managedSwitch.action, to: managedSwitch.target)
         precondition(inputs.last == "managedDirect(false)" && managedSwitch.state == .on)
@@ -284,10 +331,12 @@ private func allDescendants(of root: NSView) -> [NSView] {
         _ = picker.sendAction(picker.action, to: picker.target)
         precondition(inputs.last == "soundSettings")
 
-        let remove = allDescendants(of: view).compactMap { $0 as? NSButton }.first { $0.title == "卸载…" }!
+        // 7. Uninstall button now lives in Details subview
+        panel.showDetails()
+        let remove = visibleDescendants(of: view).compactMap { $0 as? NSButton }.first { $0.title == "卸载…" }!
         _ = remove.sendAction(remove.action, to: remove.target)
         precondition(inputs.last == "uninstall")
         precondition(!window.isVisible)
-        print("PASS 25 native panels (incl. alert picker, takeover notice, mode comparison) • light and dark • no visible windows")
+        print("PASS 26 native panels (incl. alert picker, takeover notice, mode comparison, details) • light and dark • no visible windows")
     }
 }
