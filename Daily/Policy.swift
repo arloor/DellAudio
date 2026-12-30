@@ -10,8 +10,7 @@ struct Link: Equatable {
 }
 
 enum Destination: Equatable {
-    case virtual, display, eqMac, quietBuiltin, foreign, unknown
-    var permitted: Bool { self != .foreign && self != .unknown }
+    case virtual, display, foreign, unknown
 }
 
 struct Scene: Equatable {
@@ -22,19 +21,43 @@ struct Scene: Equatable {
     var alerts: Destination
     var controls: Level?
 
-    // A physical alert route is accepted only for this controller's own,
-    // verified handoff. Initial binding and calibration remain virtual-only.
     var direct = false
-    var routed: Bool { output == .virtual && (alerts == .virtual || (direct && alerts == .display)) }
-    var available: Bool {
+    var routed: Bool { output == .virtual }
+    // An independent system sound device is not part of the media binding.
+    func sameMedia(as other: Scene) -> Bool {
+        login == other.login && targetPresent == other.targetPresent && link == other.link &&
+        output == other.output && controls == other.controls
+    }
+    private var ready: Bool {
         guard let link, login != 0, login == link.session, targetPresent, link.frames > 0,
               link.physical != 0, link.virtual != 0, link.physical != link.virtual else { return false }
-        return controls?.valid == true && output.permitted && alerts.permitted
+        return controls?.valid == true
+    }
+    var available: Bool { routed && ready }
+    var canTakeOver: Bool { output == .display && ready }
+}
+
+// Track selections separately from renderer generations. The initial output is
+// a baseline, not a selection. Hold a new selection until its formats are ready.
+struct DisplaySelection {
+    private var armed = false
+    private var attempts = [Double]()
+
+    mutating func observe(_ scene: Scene, explicit: Bool, at now: Double) -> Link? {
+        if explicit || scene.routed || scene.output == .foreign || !scene.targetPresent { armed = true }
+        guard armed, scene.canTakeOver else { return nil }
+        armed = false
+        // A rejected write or a flurry of callbacks must not become a route
+        // tug-of-war with another audio manager. Never schedule a retry.
+        attempts.removeAll { now - $0 >= 3 }
+        guard explicit || attempts.count < 2 else { return nil }
+        attempts.append(now)
+        return scene.link
     }
 }
 
 enum WaitReason: Equatable {
-    case user, display, settling, format, service, route, retry, failed, otherDevice, manual, paused
+    case user, display, settling, format, service, retry, failed, otherDevice, paused
 }
 
 enum Directive: Equatable {
@@ -42,7 +65,6 @@ enum Directive: Equatable {
     case close
     case bind(Link, UInt64)
     case wait(WaitReason, Double?)
-    case relinquish(WaitReason)
 }
 
 // Decisions run serially with the executor. The executor checks the token,
@@ -56,8 +78,6 @@ struct DailyPolicy {
     private var candidate: Scene?
     private var steadyAt: Double?
     private var expires: Double?
-    private var uncertainUntil: Double?
-    private var prior: Link?
     private var retryAt: Double?
     private var attempts = 0
     private var last = -Double.infinity
@@ -83,8 +103,6 @@ struct DailyPolicy {
 
     mutating func detached() {
         invalidate()
-        prior = nil
-        uncertainUntil = nil
         retryAt = nil
         expires = nil
         blocked = false
@@ -101,26 +119,19 @@ struct DailyPolicy {
 
     func accepts(_ link: Link, token: UInt64, scene: Scene) -> Bool {
         wanted && !blocked && generation == token && inFlight == link && scene.available &&
-        scene.link == link && scene.routed && scene.alerts == .virtual
+        scene.link == link
     }
 
     mutating func established(_ link: Link, token: UInt64, scene: Scene, now: Double) -> Bool {
         guard accepts(link, token: token, scene: scene), now <= (expires ?? now) else { return false }
         bound = link
-        prior = link
         inFlight = nil
         candidate = nil
         steadyAt = nil
         expires = nil
         retryAt = nil
-        uncertainUntil = nil
         attempts = 0
         return true
-    }
-
-    private mutating func yield(_ reason: WaitReason) -> Directive {
-        request(false)
-        return .relinquish(reason)
     }
 
     mutating func observe(_ s: Scene, at now: Double) -> Directive {
@@ -132,28 +143,13 @@ struct DailyPolicy {
             detached()
             return active != nil ? .close : .wait(.user, nil)
         }
-        if s.output == .foreign || s.alerts == .foreign {
-            return yield(.otherDevice)
-        }
-        // A route may disappear before or after the hardware. Never pull an
-        // output back while the same display is still present and another
-        // default has been chosen. A real detach clears the short grace time.
-        if s.targetPresent && (prior == s.link || inFlight == s.link) &&
-            s.link != nil && !s.routed {
-            prior = s.link
-            if uncertainUntil == nil { uncertainUntil = now + 3 }
-            if now >= uncertainUntil! { return yield(.manual) }
-            if active != nil { invalidate(); return .close }
-            return .wait(.route, uncertainUntil)
-        }
-        if !s.targetPresent {
-            if let until = uncertainUntil, now >= until { return yield(.manual) }
+        // Keep the opt-in, but only a new default-output event can resume it.
+        if !s.routed || !s.targetPresent {
             detached()
-            return active != nil ? .close : .wait(.display, nil)
+            return active != nil ? .close : .wait(s.routed ? .display : .otherDevice, nil)
         }
-        if s.routed { uncertainUntil = nil }
         if let active {
-            if s.link == active, s.available, s.routed { return .keep }
+            if s.link == active, s.available { return .keep }
             invalidate()
             return .close
         }
@@ -168,11 +164,10 @@ struct DailyPolicy {
         if !s.available || s.link == nil {
             candidate = nil
             steadyAt = nil
-            let reason: WaitReason = s.controls == nil || s.output == .unknown ||
-                                     s.alerts == .unknown ? .service : .format
+            let reason: WaitReason = s.controls == nil ? .service : .format
             return .wait(reason, min(expires!, now + 0.5))
         }
-        if s != candidate {
+        if candidate?.sameMedia(as: s) != true {
             candidate = s
             steadyAt = now + 0.24
         }

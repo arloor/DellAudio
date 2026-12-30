@@ -5,7 +5,7 @@ enum Locations {
     static let agent = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         .appendingPathComponent("build/tests/FixtureChild")
 }
-func da_lease_pid(_ pid: Int32,_ path: String,_ birth: inout UInt64,_ status: inout Int32) -> Bool { false }
+func da_agent_pid(_ pid: Int32, _ path: String) -> Bool { false }
 @main struct PipeCheck {
     static func main() {
         signal(SIGPIPE,SIG_IGN)
@@ -27,10 +27,9 @@ func da_lease_pid(_ pid: Int32,_ path: String,_ birth: inout UInt64,_ status: in
         }
         q.async {
             do {
-                try r.initialCheck()
                 try r.openSilent()
                 r.stop()
-                for v in [Level.safe, Level(scalar:0.625,muted:true), Level(scalar:0.625,muted:false)] {
+                for v in [Level(scalar:0.05,muted:false), Level.safe, Level(scalar:0.625,muted:true), Level(scalar:0.625,muted:false)] {
                     try r.openSilent()
                     try r.authorize(v)
                     guard r.isRunning else { exit(4) }
@@ -48,7 +47,12 @@ func da_lease_pid(_ pid: Int32,_ path: String,_ birth: inout UInt64,_ status: in
                 exit(7)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+15) { exit(20) }
+        // Allow for code signing checks across 48 child launches. Each handshake
+        // still has the renderer's own deadline.
+        DispatchQueue.main.asyncAfter(deadline:.now()+45) {
+            fputs("timeout after \(disconnects)/48 disconnects\n", stderr)
+            exit(20)
+        }
         dispatchMain()
     }
 }

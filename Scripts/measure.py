@@ -3,12 +3,9 @@ from local_common import *
 import statistics
 NAMES={
     str(APP/'Contents/MacOS/DellAudio'):'DellAudio Menu',
-    str(EQ):'eqMac',
-    str(ROLD):'DellAudioRestore',
     str(HELP/'Agent'):'DellAudio Agent',
     str(HELP/'Broker'):'DellAudio Broker',
     '/usr/sbin/coreaudiod':'coreaudiod',
-    'Core Audio Driver (eqMac.driver)':'eqMac HAL host',
     'Core Audio Driver (DellAudio.driver)':'DellAudio HAL host',
 }
 def seconds(cpu):
@@ -35,7 +32,7 @@ def sample(package,duration):
     duration=int(duration)
     start=json.loads(capture(package/'Inspect'))
     selected=device(start,start['dOut'])
-    label='DellAudio' if start['dOut']==VUID else 'eqMac' if selected['name']==EQ_OUTPUT else 'other'
+    label='DellAudio' if start['dOut']==VUID else 'other'
     records=[]
     then=time.monotonic()
     for i in range(duration+1):

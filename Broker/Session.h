@@ -4,7 +4,6 @@
 // assigns a role. A packet never gets to declare its own credentials.
 #include "../Live/Wire.h"
 #include <sys/stat.h>
-#include "Proof.h"
 static xpc_connection_t driver, agent;
 static uint64_t generation, highwater;
 static unsigned mode;

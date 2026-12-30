@@ -13,13 +13,13 @@ private final class Child {
     var fd: Int32 { log.fileHandleForReading.fileDescriptor }
     var finished: (() -> Void)?
 
-    init(_ argument: String, queue: DispatchQueue) throws {
+    init(queue: DispatchQueue) throws {
         let location = Locations.agent
         var info = stat()
         try ensure(lstat(location.path, &info) == 0 && info.st_uid == 0 && info.st_mode & S_IFMT == S_IFREG &&
                    info.st_mode & 0o777 == 0o755, "未找到受保护的播放组件")
         process.executableURL = location
-        process.arguments = [argument]
+        process.arguments = ["--managed"]
         process.environment = ["PATH":"/usr/bin:/bin:/usr/sbin:/sbin", "LANG":"C"]
         process.standardInput = input.fileHandleForReading
         process.standardOutput = log.fileHandleForWriting
@@ -81,9 +81,7 @@ private final class Child {
         if process.isRunning && ended.wait(timeout: .now() + 0.65) == .timedOut && process.isRunning {
             process.terminate()
             if ended.wait(timeout: .now() + 1.0) == .timedOut && process.isRunning {
-                var birth: UInt64 = 0
-                var state: Int32 = 0
-                if da_lease_pid(process.processIdentifier, Locations.agent.path, &birth, &state) &&
+                if da_agent_pid(process.processIdentifier, Locations.agent.path) &&
                     process.isRunning { kill(process.processIdentifier, SIGKILL) }
                 _ = ended.wait(timeout: .now() + 1.0)
             }
@@ -109,31 +107,9 @@ final class Renderer {
         }
     }
 
-    private func probe(_ flag: String, proof: String, timeout: Double) throws -> [String] {
-        try ensure(child == nil, "播放会话尚未关闭")
-        let tool = try Child(flag, queue: queue)
-        defer { tool.close() }
-        let result = try tool.until("exit=0 reason=" + proof, timeout: timeout)
-        try ensure(result.last?.contains("frames=0") == true, "无声验证失败")
-        tool.close()
-        try ensure(!tool.process.isRunning && tool.process.terminationStatus == 0, "验证组件未正常退出")
-        return result
-    }
-
-    // The synthetic virtual check requires an explicit first-use menu click.
-    // Reboots and automatic reconnects do not execute this code.
-    func initialCheck() throws {
-        let silent = try probe("--preview", proof: "preview-silent", timeout: 9)
-        try ensure(silent.contains { $0.hasPrefix("ready mode=2 ") && $0.contains("verified=1") },
-                   "未能确认静音设备绑定")
-        let unity = try probe("--calibrate-virtual", proof: "unity-confirmed", timeout: 14)
-        try ensure(unity.filter { $0.hasPrefix("virtual-only scalar=") }.count == 2 &&
-                   unity.last?.contains("callbacks=0 frames=0") == true, "混音增益校验失败")
-    }
-
     func openSilent() throws {
         try ensure(child == nil, "上个播放会话仍在运行")
-        let running = try Child("--managed", queue: queue)
+        let running = try Child(queue: queue)
         child = running
         stats = RenderStats()
         let lines = try running.until("ready mode=3 ", timeout: 9)

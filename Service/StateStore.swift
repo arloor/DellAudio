@@ -44,6 +44,12 @@ struct StateStore {
 
     init(directory: URL) { self.directory = directory }
 
+    // Invalid or unreadable settings are not a first launch.
+    var isMissing: Bool {
+        var st = stat()
+        return lstat(url.path, &st) != 0 && errno == ENOENT
+    }
+
     func load() -> Saved? {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }

@@ -48,8 +48,8 @@ def inspect(prior):
     sample=snapshot(d.package)
     initial=json.loads(d.private_file(PRIVATE/'initial.json'))
     require(sample['console']==os.getuid()!=0 and target(sample)['uid']==target(initial)['uid'] and
-            sample['microphone']==initial['microphone'] and sample['legacyFiles']==initial['legacyFiles'] and
-            sample['brokerLoaded'] and not sample['agentLoaded'],'device or legacy inputs changed')
+            target(sample)['name']==d.manifest['targetName'] and
+            sample['brokerLoaded'] and not sample['agentLoaded'],'display or services changed')
     device(sample,VUID)
     job=capture('/bin/launchctl','print',GUI,timeout=5)
     session=re.search(r'^\s*asid = (\d+)\s*$',job,re.M)
@@ -58,13 +58,25 @@ def inspect(prior):
     return sample
 
 def replace(prior,base):
+    from removal import locked
+    with locked(STATE):
+        require(not os.path.lexists(STATE/'removal.json'),'卸载尚未完成，请先重试卸载')
+        _replace(prior,base)
+
+def _replace(prior,base):
     environment(base)
-    require(not processes(d.EXECUTABLE) and not processes(d.AGENT),'use the menu to return and quit first')
+    require(not processes(d.EXECUTABLE) and not processes(d.AGENT),'quit DellAudio first')
     if (STATE/'lease.json').exists():
         lease=json.loads(d.private_file(STATE/'lease.json'))
-        require(lease['build']==prior.name and not any(lease.get(k) for k in
-                ('eq','helper','ownsLegacy','reverting')),'handoff not complete')
+        # A previous release may still have suspended other processes.
+        require(lease['build']==prior.name,'previous build mismatch')
+        if any(k in lease for k in ('ownsLegacy','helper','reverting','eq')):
+            require(all(lease.get(k) is False for k in ('ownsLegacy','helper','reverting'))
+                    and not lease.get('eq'),'handoff not complete')
     d.baseline_record(base)
+    preference=STATE/'takeover.json'
+    automatic=json.loads(d.private_file(preference)) if os.path.lexists(preference) else True
+    require(type(automatic) is bool,'invalid automatic takeover preference')
     if loaded(DAILY):
         job=[line.strip() for line in capture('/bin/launchctl','print',GUI+'/'+DAILY).splitlines()]
         require('program = '+str(d.EXECUTABLE) in job and 'path = '+str(LOGIN) in job,'unknown GUI job')
@@ -79,7 +91,7 @@ def replace(prior,base):
             backup=folder/original.name
             d.publish(original,backup)
             moved.append((original,backup))
-        d.begin_install(base,prior)
+        d.begin_install(base,prior,automatic=automatic)
     except BaseException:
         if len(moved)==3 and STATE.exists():
             require(not (STATE/'lease.json').exists() and not loaded(DAILY) and not processes(d.AGENT)
@@ -95,7 +107,6 @@ def replace(prior,base):
             d.publish(backup,original)
         verify_app(APP,verify(prior))
         if len(moved)==3:
-            # The user's eqMac level may differ from the previous installation day.
             saved=d.BASE
             try:
                 d.BASE=folder/'before-switch.json'

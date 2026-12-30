@@ -27,7 +27,8 @@ for item in [d,package/'Broker',package/'Untrusted',package/'Measure']:
     if item!=d:
         require(not re.search(r'_xpc_shmem_(?:map|create)|_mmap',symbols),'non-renderer can map')
 require(capture('nm','-gU',d).split()[2:]==['_DellAudio_Create'],'unexpected export')
-require('_AudioObjectSetPropertyData' not in capture('nm','-u',package/'Inspect'),'inspect not read-only')
+for item in ('Inspect','Control'):
+    require('_AudioObjectSetPropertyData' not in capture('nm','-u',package/item),item+' not read-only')
 for item in (package/'Agent',package/'Control'):
     require('_AudioServicesPlay' not in capture('nm','-u',item),'system sound')
 plist=plistlib.loads((d.parents[1]/'Info.plist').read_bytes())
@@ -41,6 +42,8 @@ for name,cd in [('Agent',m['agent']),('Broker',m['broker'])]:
     wrong=sp.run(['/usr/bin/codesign','-v','-R',spec,package/'Untrusted'],capture_output=True)
     require(wrong.returncode!=0,'wrong pin accepted')
 require((package/'broker.cdhash').read_text()==m['broker'],'installed pin')
+require(not re.search(r'_Audio(?:DeviceCreateIOProcID|DeviceStart|ObjectSetPropertyData)',
+                      capture('nm','-u',package/'Agent')),'unexpected Agent device test or control write')
 print('PASS driver, broker, read-only inspector and signing boundaries')
 # Reuse the ARM64 traversal with the AUHAL callback as its root and DSP imports.
 audit['realtime'](str(package/'Agent'),roots={'_live_render'},
@@ -63,18 +66,16 @@ for name,flags in [('Release',['-O3']),('ASan-UBSan',['-O1','-fsanitize=address,
     run(bin,timeout=25)
     print('PASS',name)
 lab=out/'lab-headers'
-(lab/'Binding.h').write_text('#define BOUND_UID "fixture.display"\n')
-for name,inputs in [
-    ('OutputHost','Live/AUHALOutput.c Live/Render.c Engine/Render.c Engine/Gain.c Engine/RateAdapter.c Engine/Drift.c'),
-    ('CalibrationHost','Live/Calibration.c')]:
-    binary=out/name
-    run(*cc,'-I'+str(lab),'-O2','Tests/Live/'+name+'.c',*inputs.split(),'Live/Mapping.c','Shared/Ring.c',
-        '-framework','CoreFoundation','-o',binary)
-    imports=capture('nm','-u',binary)
-    libs=capture('otool','-L',binary)
-    require(not re.search(r'_(?:Audio|xpc_connection|IOPM)',imports) and
-            not re.search(r'(?:CoreAudio|AudioToolbox|AVFoundation)\.framework',libs),'model must be device-free')
-    run(binary,timeout=12)
+(lab/'binding.c').write_text('#include "Enrollment.h"\nconst DAEnrollment da_enrollment = {.display="fixture.display"};\n')
+binary=out/'OutputHost'
+inputs='Live/AUHALOutput.c Live/Render.c Engine/Render.c Engine/Gain.c Engine/RateAdapter.c Engine/Drift.c'
+run(*cc,'-ILive',lab/'binding.c','-O2','Tests/Live/OutputHost.c',*inputs.split(),'Live/Mapping.c','Shared/Ring.c',
+    '-framework','CoreFoundation','-o',binary)
+imports=capture('nm','-u',binary)
+libs=capture('otool','-L',binary)
+require(not re.search(r'_(?:Audio|xpc_connection|IOPM)',imports) and
+        not re.search(r'(?:CoreAudio|AudioToolbox|AVFoundation)\.framework',libs),'model must be device-free')
+run(binary,timeout=12)
 clock=out/'Clock'
 run(*cc,'-O3','Tests/Live/Clock.c','Live/Render.c','Shared/Ring.c','Engine/Drift.c','Engine/Render.c',
     'Engine/Gain.c','Engine/RateAdapter.c','-o',clock)
@@ -88,7 +89,8 @@ for flavor,flags in [('Release',['-O3']),('ASan-UBSan',['-O1','-fsanitize=addres
     require(not re.search(r'_(?:Audio|xpc_connection|IOPM)',capture('nm','-u',gap)),'gap test must be device-free')
     run(gap,timeout=25)
     print('PASS in-session gap recovery',flavor)
-run('/usr/bin/python3','Tests/Live/Transactions.py',timeout=45)
+# The rollback matrix runs many individually bounded signed-copy transactions.
+run('/usr/bin/python3','Tests/Live/Transactions.py',timeout=180)
 run('/usr/bin/python3','-Bu','Tests/Daily/Check.py',timeout=160)
 require(m['sources']==source_hashes(),'source changed during checks')
 atomic(package/'checks.json',dict(result='PASS',manifest=sha(package/'manifest.json'),time=now()))

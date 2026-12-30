@@ -34,7 +34,6 @@ struct Saved: Equatable {
 struct Device: Equatable {
     var uid: String
     var id: UInt32
-    var name = "DELL U2725QE"
     var rate = 48_000
     var channels = 2
     var physical = true
@@ -74,7 +73,6 @@ enum Event {
 enum Operation: Equatable {
     case stop
     case restore(Level)
-    case selectVirtual
     case routeAlert(Output)
     case start(String, UInt32)
 }
@@ -95,7 +93,6 @@ struct RoutePolicy {
     private(set) var alertUncontrolled = false
     private(set) var lastSequence: UInt64 = 0
     private(set) var errors = 0
-    private var fallbackSince: Double?
     private var deadline: Double?
     private var previousID: UInt32?
     private var session: UInt64?
@@ -163,7 +160,6 @@ struct RoutePolicy {
         owned = false
         restoring = false
         deadline = nil
-        fallbackSince = nil
         releasing = true
     }
 
@@ -189,6 +185,21 @@ struct RoutePolicy {
             return close("inactive user")
         }
         if !s.controls.valid { return close("invalid control readback") }
+        if s.output != .virtual {
+            owned = false
+            restoring = saved?.resumeIntent == true
+            deadline = nil
+            retry = nil
+            controlsPending = nil
+            alertPending = nil
+            if s.openID != nil { return close("another output selected") }
+            if let state = saved, !alertOverride, s.alert == state.lastAlert,
+               s.alert == .physical(state.targetUID), s.alertAvailable {
+                saved?.lastAlert = nil
+                return issue(.routeAlert(.virtual), "retract direct alerts")
+            }
+            return []
+        }
         if !s.connected || s.session == 0 || invalidSession == s.session {
             if let target = saved?.targetUID, saved?.resumeIntent == true,
                s.device?.supports(target) == true {
@@ -219,7 +230,6 @@ struct RoutePolicy {
         if let pending = retry {
             switch pending.op {
             case .restore(let level) where s.controls == level: retry = nil
-            case .selectVirtual where s.output == .virtual: retry = nil
             case .start(_, let id) where s.openID == id: retry = nil
             default:
                 if !s.connected || s.device?.id != previousID { retry = nil }
@@ -245,7 +255,7 @@ struct RoutePolicy {
         case .confirm(let uid, let level):
             guard level.valid, s.device?.supports(uid) == true else { return close("invalid confirmation") }
             let candidate = Saved(schemaVersion: 1, targetUID: uid, level: level,
-                                  resumeIntent: true, strict: false, previousAlert: s.alert)
+                                  resumeIntent: true, strict: true, previousAlert: s.alert)
             guard candidate.valid else { return close("invalid UID") }
             saved = candidate
             retry = nil
@@ -257,10 +267,8 @@ struct RoutePolicy {
             alertOverride = false
             alertUncontrolled = false
             alertPending = nil
-            fallbackSince = nil
             deadline = now + 12
-        case .manualOutput:
-            relinquish()
+        case .manualOutput: break
         case .manualAlert:
             alertOverride = true
             alertPending = nil
@@ -293,8 +301,6 @@ struct RoutePolicy {
         let target = state.targetUID
         let matches = s.device?.uid == target
         let available = s.device?.supports(target) == true
-        if case .other = s.output { relinquish() }
-        if case .physical(let uid) = s.output, uid != target { relinquish() }
         if let device = s.device, device.uid != target { relinquish() }
         if let last = state.lastAlert, s.alert != last && alertPending == nil {
             // A foreign notification wins, including while the target is absent.
@@ -314,16 +320,8 @@ struct RoutePolicy {
             releasing = false
             return []
         }
-        if owned && s.output != .virtual && available && previousID == s.device?.id {
-            fallbackSince = fallbackSince ?? now
-            if now - fallbackSince! >= 3 { relinquish() }
-            return close("uncertain change of default")
-        }
-        if s.output == .virtual { fallbackSince = nil }
         if !matches || s.device?.alive == false {
-            if let since = fallbackSince, now - since >= 3 { relinquish() }
             previousID = nil
-            fallbackSince = nil
             deadline = nil
             restoring = saved?.resumeIntent == true
             owned = false
@@ -365,9 +363,6 @@ struct RoutePolicy {
             controlsPending = state.level
             return request(.restore(state.level), snapshot: s, at: now, reason: "restore virtual controls")
         }
-        if s.output != .virtual {
-            return request(.selectVirtual, snapshot: s, at: now, reason: "controls confirmed")
-        }
         owned = true
         restoring = false
         deadline = nil
@@ -376,7 +371,7 @@ struct RoutePolicy {
             alertPending = nil
             alertDeadline = nil
         }
-        if !alertOverride && s.alert != desired {
+        if !alertOverride && s.alert != desired && (s.alert == .virtual || s.alert == state.lastAlert) {
             guard s.alertAvailable else {
                 alertUncontrolled = true
                 return close("alert route unavailable")

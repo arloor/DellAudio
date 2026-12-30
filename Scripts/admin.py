@@ -25,20 +25,29 @@ done
         digest=manifest['files'][f]
         require(re.fullmatch('[0-9a-f]{64}',digest),'bad digest')
         script+='if ! absent '+quote(dst)+'; then matches '+quote(dst)+' '+digest+" || die 'installed file changed'; fi\n"
-    # Never delete unrecognized files added to these directories.
+    # Never delete unrecognized files or directories added to these trees.
     for root in [DRV,HELP]:
         names=[str(dest) for dest,g,mode in FILES.values() if root in dest.parents]
         if root==HELP:
             names.append(str(HELP/'receipt'))
-        conditions=' '.join('! -path '+quote(x) for x in names)
-        script+='if ! absent '+quote(root)+'; then [[ -z $(find '+quote(root)+' -type f '+conditions+" -print) ]] || die 'unknown file'; fi\n"
+        dirs={str(p) for name in names for p in Path(name).parents if p==root or root in p.parents}
+        for kind,paths in [('f',names),('d',sorted(dirs))]:
+            conditions=' '.join('! -path '+quote(x) for x in paths)
+            script+='if ! absent '+quote(root)+'; then unknown=$(find '+quote(root)+' -type '+kind+' '+conditions+" -print); [[ -z $unknown ]] || die 'unknown installed entry'; fi\n"
     return script
 
+RESTART=r'''pid=$(launchctl print system/com.apple.audio.coreaudiod | awk '$1=="pid" && $2=="=" {print $3; exit}')
+[[ "$pid" =~ ^[1-9][0-9]*$ ]] || die 'coreaudiod PID'
+[[ $(ps -p "$pid" -o uid=,comm= | awk '{print $1,$2}') == "$(id -u _coreaudiod) /usr/sbin/coreaudiod" ]] || die 'unexpected audio service'
+kill -TERM "$pid"
+'''
+
 def program(package,action,prior=None):
-    require(action in ('install','remove','restart','replace'),'admin action')
-    manifest=json.loads((package/'manifest.json').read_text())
+    require(action in ('install','remove','retire','restart','replace'),'admin action')
+    raw=(package/'manifest.json').read_bytes()
+    manifest=json.loads(raw)
     require(set(manifest['files'])==set(FILES)|{'Inspect','Control','Identity','Untrusted','Measure'},'bad file list')
-    receipt=sha(package/'manifest.json')
+    receipt=hashlib.sha256(raw).hexdigest()
     stage=HELP.parent/('.'+LABEL+'-'+receipt[:20])
     script=r'''set -euo pipefail
 umask 077
@@ -46,7 +55,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd /
 die() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $EUID == 0 ]] || die 'administrator required'
-regular() { [[ ! -L "$1" && -f "$1" && $(stat -f %u "$1") == 0 ]]; }
+regular() { [[ ! -L "$1" && -f "$1" && $(stat -f %u "$1") == 0 && $(stat -f %l "$1") == 1 ]]; }
 owned_dir() {
     [[ ! -L "$1" && -d "$1" && $(stat -f %u "$1") == 0 ]] || die 'untrusted parent'
     mode=$(stat -f %Lp "$1")
@@ -60,11 +69,7 @@ for p in /Library /Library/Audio /Library/Audio/Plug-Ins /Library/Audio/Plug-Ins
 done
 '''
     if action=='restart':
-        return script+r'''pid=$(launchctl print system/com.apple.audio.coreaudiod | awk '$1=="pid" && $2=="=" {print $3; exit}')
-[[ "$pid" =~ ^[1-9][0-9]*$ ]] || die 'coreaudiod PID'
-[[ $(ps -p "$pid" -o uid=,comm= | awk '{print $1,$2}') == "$(id -u _coreaudiod) /usr/sbin/coreaudiod" ]] || die 'unexpected audio service'
-kill -TERM "$pid"
-'''
+        return script+RESTART
     script+=''.join(key+'='+quote(value)+'\n' for key,value in
                     [('stage',stage),('driver',DRV),('helper',HELP),('plist',PLIST),
                      ('service','system/'+BROKER),('receipt',receipt)])
@@ -155,13 +160,39 @@ printf '%s\n' 'Installed. No routing or playback requested.'
     else:
         script+='if absent "$driver" && absent "$helper" && absent "$plist"; then exit 0; fi\n'
         script+=installed_checks(manifest)
-        script+=r'''if launchctl print "$service" >/dev/null 2>&1; then
+        script+=r'''registered=0
+restore() {
+    local error=$?
+    trap - EXIT
+    echo "Removal interrupted; restoring from $stage" >&2
+    for pair in helper:helper broker.plist:plist DellAudio.driver:driver; do
+        name=${pair%:*}
+        dest=${pair#*:}
+        if ! absent "$stage/$name"; then
+            absent "${!dest}" && mv "$stage/$name" "${!dest}" || exit 79
+        fi
+    done
+    if (( registered )) && ! launchctl print "$service" >/dev/null 2>&1; then
+        launchctl bootstrap system "$plist" || exit 79
+    fi
+    rmdir "$stage"
+    exit "$error"
+}
+trap restore EXIT
+if launchctl print "$service" >/dev/null 2>&1; then
     regular "$plist" || die 'unrecognized broker'
+    registered=1
     launchctl bootout "$service"
 fi
 if ! absent "$driver"; then mv "$driver" "$stage/DellAudio.driver"; fi
 if ! absent "$plist"; then mv "$plist" "$stage/broker.plist"; fi
 mv "$helper" "$stage/helper"
+if launchctl print "$service" >/dev/null 2>&1; then die 'broker still registered'; fi
+'''
+        if action=='retire':
+            script+=RESTART
+        script+=r'''trap - EXIT
+rm -rf "$stage"
 printf '%s\n' 'Project files removed.'
 '''
     return script
@@ -175,14 +206,19 @@ def prompt(script):
 
 def authorize(package,action,prior=None):
     require(os.geteuid()!=0,'run the controller as the logged-in user')
-    require(package.parent==BUILD/'local' and not verify(package)['fixture'],
-            'only a verified local package can request installation changes')
+    if action=='retire':
+        # The privileged script independently binds every hash to the root receipt.
+        require(package==STATE and (HELP/'receipt').read_text()==sha(STATE/'manifest.json') and
+                not json.loads((STATE/'manifest.json').read_bytes()).get('fixture'),'卸载清单与系统回执不符')
+    else:
+        require(package.parent==BUILD/'local' and not verify(package)['fixture'],
+                'only a verified local package can request installation changes')
     protected()
     script=program(package,action,prior)
     if action=='replace':
         script='set -eu\n(\n'+script+'\n)\n(\n'+program(package,'restart')+'\n)\n'
     run('/bin/bash','-n',input=script,text=True)
-    if sys.stdin.isatty():
+    if not getattr(sys,'frozen',False) and sys.stdin.isatty():
         run('/usr/bin/sudo','/usr/bin/env','-i','PATH=/usr/bin:/bin:/usr/sbin:/sbin','/bin/bash','-s',
             input=script,text=True)
     else:

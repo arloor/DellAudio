@@ -41,9 +41,11 @@ def control(action,*args):
     run(package/'Control',action,BASE,*args,timeout=10)
 
 def receipt():
-    p=HELP/'receipt'
-    return p.is_file() and not p.is_symlink() and p.stat().st_uid==0 and not p.stat().st_mode&0o022 and \
-           p.read_text()==sha(package/'manifest.json')
+    return receipt_matches(HELP/'receipt',sha(package/'manifest.json'))
+
+def receipt_matches(p,expected):
+    return p.is_file() and not p.is_symlink() and p.stat().st_uid==0 and p.stat().st_nlink==1 and \
+           not p.stat().st_mode&0o022 and p.read_text()==expected
 
 def installed():
     require(receipt() and DRV.is_dir() and PLIST.is_file() and loaded(BROKER,'system'),
@@ -54,26 +56,18 @@ def installed():
 def virtual_present():
     return any(d['uid']==VUID for d in inventory()['devices'])
 
-def topology(s):
-    base=baseline()
-    require(target(s)['uid']==target(base)['uid'] and s['microphone']==base['microphone'],'target or microphone changed')
-    for d in base['devices']:
-        if d.get('transport')==BUILTIN and d['streams']:
-            now=device(s,d['uid'])
-            require(now.get('muted') is True and now.get('scalar')==0,'built-in safety state changed')
-
-def original_ok():
+def original_ok(base=None):
     s=inventory()
-    base=baseline()
+    if base is None: base=baseline()
     try:
-        topology(s)
-        previous=device(base,base['dOut'])
-        active=device(s,s['dOut'])
-        if previous['uid']==target(base)['uid']:
-            return s['dOut']==base['dOut'] and s['sOut']==base['sOut'] and all(
-                previous.get(k)==active.get(k) for k in ('scalar','muted'))
-        return s['dOut']==base['dOut'] and s['sOut']==base['sOut'] and previous['muted']==active['muted'] \
-            and abs(previous['scalar']-active['scalar'])<.002
+        if any(s[k]!=base[k] for k in ('dOut','sOut','microphone')):
+            return False
+        for uid in {base['dOut'],base['sOut']}:
+            previous=device(base,uid)
+            active=device(s,uid)
+            if any(previous.get(k)!=active.get(k) for k in ('scalar','muted')):
+                return False
+        return True
     except (RuntimeError, KeyError):
         return False
 
@@ -90,7 +84,7 @@ def trace_agent(flag,timeout=10,negative=False,binary=AGENT):
 
 def observe():
     installed()
-    require(not journal.get('paused') and not journal.get('legacyPaused') and not loaded(LA),'busy session')
+    require(not journal.get('paused') and not loaded(LA),'busy session')
     require(original_ok(),'initial routes or levels differ')
     control('inspect')
     atomic(STATE/('observe-before-'+now()+'.json'),snapshot(package))
@@ -126,22 +120,7 @@ def observe():
     log('PASS B0 | 20 new generations after probe exits | wrong signer, bad protocol, duplicate rejected | no physical output')
 
 def recover_after_restart():
-    if until(original_ok,6):
-        return
-    s=snapshot(package)
-    base=baseline()
-    topology(s)
-    if (s['dOut']==s['sOut']==base['sOut'] and len(s['eqMac'])==1 and
-        not any(d['uid']==base['dOut'] for d in s['devices']) and s['legacyFiles']==base['legacyFiles']):
-        log('Core Audio restarted but eqMac has no output. Reopening the verified app to restore the original route.')
-        pid=s['eqMac'][0]['pid']
-        control('quit-stale-eq',pid)
-        require(until(lambda: not any(p['pid']==pid for p in processes(EQ)),8),'old eqMac did not exit')
-        if not processes(EQ):
-            run('/usr/bin/open','-gj','/Applications/eqMac.app')
-    require(until(original_ok,28),'legacy route did not recover after Core Audio restart')
-    log('Original eqMac route, volume, mute, alerts and input verified after restart')
-
+    require(until(original_ok,28),'original routes or controls did not recover after Core Audio restart')
 
 def safe_dir(path):
     st=path.lstat()
@@ -160,29 +139,13 @@ def checked_release(p):
     checks=json.loads((p/'checks.json').read_bytes())
     require(checks['result']=='PASS' and checks['manifest']==sha(p/'manifest.json'),
             'run make local-check for this package first')
-    require(m['sources']==source_hashes() and m['eqPin']==(codehash(EQ) if EQ.is_file() else None),'inputs changed since build')
+    require(m['sources']==source_hashes(),'inputs changed since build')
     return m
 
-def legacy_level(s):
-    level=device(s,s['dOut'])
-    return dict(scalar=level['scalar'],muted=level['muted'])
-
 def baseline_record(s):
-    uid=target(s)['uid']
-    b=[d for d in s['devices'] if d.get('transport')==BUILTIN and d['streams']]
-    require(len(b)==1 and b[0]['muted'] and b[0]['scalar']==0,'unexpected builtin')
-    old=device(s,s['dOut'])
-    digests=s['legacyFiles']
-    level=dict(scalar=0,muted=True)
-    require(s['sOut']==uid,'expected display for alerts')
-    if old['uid']!=uid:
-        require(old['name']==EQ_OUTPUT and old['uid']=='EQMOutputCapture' and str(EQ) in digests and
-                0<=old['scalar']<=1 and type(old['muted'])==bool,'unexpected legacy baseline')
-        level=legacy_level(s)
-    return dict(build=manifest['build'],user=os.getuid(),targetUID=uid,eqUID='EQMOutputCapture',
-                builtinUID=b[0]['uid'],eqLevel=level,eqSHA=digests.get(str(EQ)),
-                helperSHA=digests.get(str(ROLD)),plistSHA=digests.get(str(RESTORE)),
-                directBaseline=old['uid']==uid,receipt=sha(package/'manifest.json'))
+    t=environment(s)
+    return dict(build=manifest['build'],user=os.getuid(),targetUID=t['uid'],
+                receipt=sha(package/'manifest.json'))
 
 def login_item():
     return dict(Label=DAILY,ProgramArguments=[str(EXECUTABLE),'--login'],RunAtLoad=True,
@@ -197,9 +160,8 @@ def assess():
             and not processes(EXECUTABLE),'daily installation collision')
     s=preflight(package,save=False)
     recorded=json.loads(private_file(PRIVATE/'initial.json'))
-    require(s['microphone']==recorded['microphone'] and s['legacyFiles']==recorded['legacyFiles']
-            and target(s)['uid']==target(recorded)['uid'] and not processes(AGENT),
-            'original display, input or legacy installation changed')
+    require(target(s)['uid']==target(recorded)['uid'] and not processes(AGENT),
+            'display binding changed or renderer active')
     baseline_record(s)
     return s
 
@@ -211,13 +173,21 @@ def publish(source,destination):
     if rename(os.fsencode(source),os.fsencode(destination),4)!=0:
         raise OSError(ctypes.get_errno(),'cannot publish '+destination.name)
 
+def clear_quarantine(path):
+    run('/usr/bin/xattr','-dr','com.apple.quarantine',path)
+    if path==APP:
+        os.utime(APP,None)
+        sp.run(['/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister','-f',APP],capture_output=True)
+
 def copy_app():
     safe_dir(APP.parent)
     with tempfile.TemporaryDirectory(dir=APP.parent,prefix='.dellaudio-') as tmp:
         source=Path(tmp)/APP.name
         shutil.copytree(package/APP.name,source,copy_function=shutil.copy)
         verify_app(source,manifest)
+        clear_quarantine(source)
         publish(source,APP)
+    clear_quarantine(APP)
     verify_app(APP,manifest)
     with tempfile.TemporaryDirectory(dir=LOGIN.parent,prefix='.dellaudio-') as tmp:
         source=Path(tmp)/LOGIN.name
@@ -262,13 +232,11 @@ def refresh(want):
         admin.authorize(package,'restart')
         require(until(ready,18),'Core Audio did not refresh the device list')
     recover_after_restart()
-    require(original_ok(),'legacy routes or controls did not recover')
 
 def remove_system():
     if receipt():
         require(not loaded(LA) and not processes(AGENT),'renderer still active')
-        require(VUID not in (inventory()['dOut'],inventory()['sOut']),
-                'virtual route still selected, restore eqMac before removal')
+        check_outputs(inventory())
         admin.authorize(package,'remove')
     require(not any(os.path.lexists(p) for p in (DRV,HELP,PLIST)) and not loaded(BROKER,'system'),
             'unrecognized system components')
@@ -278,6 +246,7 @@ def change_over(prior=None):
     # Keep the original output selected through B0 and the first GUI launch.
     owned_menu=False
     try:
+        require(target(inventory())['uid']==target(baseline())['uid'],'display binding changed')
         require(original_ok() and not processes(AGENT) and not loaded(LA),'original route unavailable')
         save(step='install-started')
         if prior is None:
@@ -290,22 +259,24 @@ def change_over(prior=None):
         observe()
         fresh=snapshot(package)
         environment(fresh)
-        require(original_ok() and fresh['legacyFiles']==baseline()['legacyFiles'] and
-                not processes(AGENT),'post-B0 state differs')
+        require(original_ok() and not processes(AGENT),'post-B0 state differs')
         save(step='B0-passed')
         require(not any(os.path.lexists(p) for p in (APP,LOGIN)) and not loaded(DAILY),'login item collision')
         owned_menu=True
         copy_app()
         run('/bin/launchctl','bootstrap',GUI,LOGIN,timeout=12)
         require(until(menu_ready,13),'menu did not confirm the signed release')
+        pid=json.loads(private_file(ACK))['pid']
+        time.sleep(.65)
+        require(menu_ready() and json.loads(private_file(ACK))['pid']==pid,'menu exited during startup')
         require(original_ok() and not processes(AGENT) and not (STATE/'lease.json').exists(),
                 'unexpected takeover during onboarding')
         save(active=True,step='menu-ready')
-        log('PASS B0 and menu ready. The original output remains selected. First silent check is available from the menu.')
+        log('PASS B0 and menu ready. Original output unchanged. Initial volume capped at 5%. Automatic takeover applies to new Dell selections when enabled.')
     except BaseException:
         save(step='recovering')
         if (STATE/'lease.json').exists():
-            raise RuntimeError('A manual handoff has begun. Use the menu to return to eqMac before retrying.')
+            raise RuntimeError('DellAudio is already enabled. Switch away from DellAudio and quit before retrying.')
         if owned_menu:
             remove_user_items()
         if prior is not None:
@@ -323,18 +294,26 @@ def archive_state():
     print('Kept private installation record',path)
 
 def install():
+    import removal
     base=assess()
+    settings=removal.read_settings()
     for parent in (APP.parent,LOGIN.parent):
         parent.mkdir(mode=0o700,exist_ok=True)
         safe_dir(parent)
-    begin_install(base)
+    begin_install(base,automatic=settings['automatic'] if settings else True,settings=settings)
+    if settings: removal.settings_path().unlink()
 
-def begin_install(base,prior=None):
+def begin_install(base,prior=None,*,automatic=True,settings=None):
     STATE.mkdir(mode=0o700)
     safe_dir(STATE)
+    if not automatic:
+        atomic(STATE/'takeover.json',False)
+    if settings:
+        atomic(STATE/'initial-level.json',{k:settings[k] for k in ('scalar','muted')})
     atomic(BASE,base)
     # Save the expected receipt before making any privileged change.
     atomic(STATE/'installation.json',baseline_record(base))
+    atomic(STATE/'manifest.json',(package/'manifest.json').read_bytes())
     save(active=False,observed=False,step='original',build=manifest['build'])
     try:
         change_over(prior)
@@ -343,50 +322,17 @@ def begin_install(base,prior=None):
             archive_state()
         raise
 
-def uninstall():
-    safe_dir(STATE)
-    require(not processes(EXECUTABLE) and not processes(AGENT),
-            '请先在菜单栏交还输出并退出 DellAudio')
-    if (STATE/'lease.json').exists():
-        lease=json.loads(private_file(STATE/'lease.json'))
-        require(lease.get('build')==manifest['build'] and
-                not any(lease.get(x) for x in ('eq','helper','ownsLegacy','reverting')),
-                '尚未交还输出，请先从菜单切回原设备')
-    require(not loaded(LA),'legacy renderer still running')
-    safe=snapshot(package)
-    topology(safe)
-    environment(safe)
-    # An optional legacy app may have been removed after installation. Never
-    # restart a changed app while removing this driver's verified files.
-    old=baseline()
-    if safe['dOut']!=target(safe)['uid']:
-        require(safe['legacyFiles'].get(str(EQ))==old['legacyFiles'].get(str(EQ)),
-                'eqMac identity changed')
-    if old.get('restoreLoaded') and str(RESTORE) in safe['legacyFiles']:
-        require(safe['restoreLoaded'],'restore service not yet resumed')
-    # Keep any legitimate volume changes the user made after switching back.
-    atomic(STATE/('before-uninstall-'+now()+'.json'),safe)
-    atomic(BASE,safe)
-    remove_system()
-    remove_user_items()
-    save(active=False,step='removed')
-    log('PASS daily service and menu removed, original output verified')
-    archive_state()
-
 def main(args):
     global package,manifest,journal
     os.umask(0o077)
     os.chdir(ROOT)
     require(os.getuid()!=0 and os.getuid()==os.stat('/dev/console').st_uid,'console owner only')
     journal={}
-    if args==['uninstall','--confirmed-removal']:
-        journal=json.loads(private_file(JOURNAL))
-        require(re.fullmatch(r'[0-9]{8}T[0-9]{6}\.[0-9]{6}Z',journal['build']),'unknown release')
-        package=BUILD/'local'/journal['build']
-        manifest=verify(package)
-        require(sha(package/'manifest.json')==json.loads(private_file(STATE/'installation.json'))['receipt'],
-                'refuse to remove unrelated installation')
-        uninstall()
+    if args in (['uninstall','--confirmed-removal'],['uninstall','--confirmed-removal','--keep-settings']):
+        import removal
+        left=removal.uninstall(keep='--keep-settings' in args)
+        require(not left,'组件已卸载，以下路径未清除：\n'+'\n'.join(left))
+        print('PASS 组件及私有数据已清除'+('，已保留安全设置' if '--keep-settings' in args else ''))
         return
     package=current()
     manifest=checked_release(package)

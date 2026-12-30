@@ -61,7 +61,9 @@ static void render(float gain, unsigned planes) {
     }
     r += N;
 }
-static void start(uint64_t generation) {
+static void start(uint64_t generation, bool alreadyPlaying) {
+    if (alreadyPlaying)
+        OK((*driver)->StartIO(driver, DA_DEVICE, 1));
     xpc_object_t msg = offer_mapping(&writer, generation, da_next_epoch());
     CHECK(msg && accept_mapping(&reader, msg));
     xpc_release(msg);
@@ -70,7 +72,8 @@ static void start(uint64_t generation) {
                    .secondsPerTick = 1e-9,
                    .page = reader.page};
     CHECK(out.render.adapter);
-    OK((*driver)->StartIO(driver, DA_DEVICE, 1));
+    if (!alreadyPlaying)
+        OK((*driver)->StartIO(driver, DA_DEVICE, 1));
     CHECK(atomic_load(&reader.page->running));
     w = r = 0;
 }
@@ -88,6 +91,12 @@ static void malformed(void) {
     CHECK(!parse(msg));
     xpc_dictionary_set_uint64(msg, "mode", 999);
     CHECK(!parse(msg));
+    xpc_dictionary_set_uint64(msg, "mode", 2);
+    CHECK(!parse(msg));
+    xpc_dictionary_set_uint64(msg, "mode", 4);
+    CHECK(!parse(msg));
+    xpc_dictionary_set_uint64(msg, "mode", LISTEN);
+    CHECK(parse(msg) == HELLO_AGENT);
     xpc_dictionary_set_uint64(msg, "mode", OBSERVE);
     CHECK(parse(msg) == HELLO_AGENT);
     xpc_dictionary_set_uint64(msg, "uid", 1);
@@ -111,7 +120,7 @@ int main(void) {
     OK((*driver)->Initialize(driver, &fake));
     for (unsigned k = 1; k <= 32; k++) {
         controls(0, 1);
-        start(k);
+        start(k, false);
         mix();
         render(0, 1);
         atomic_store(&out.allowed, true);
@@ -156,7 +165,7 @@ int main(void) {
         stop();
     }
     CHECK(changes == 64);
-    start(33);
+    start(33, false);
     atomic_store(&out.allowed, true);
     controls(.1, 0);
     mix();
@@ -171,7 +180,7 @@ int main(void) {
     stop();
     for (unsigned i = 0; i < 3; ++i) {
         controls(0, 1);
-        start(34+i);
+        start(34+i, false);
         out.restoreLimit = i == 0 ? 0.05f : (i == 1 ? 0 : .625f);
         out.restoreUntil = UINT64_MAX;
         atomic_store(&out.authorizedRestore, true);
@@ -184,7 +193,22 @@ int main(void) {
         OK((*driver)->StopIO(driver, DA_DEVICE, 1));
         stop();
     }
+    // HAL may start a playing client before the menu receives the selection.
+    controls(0, 1);
+    start(37, true);
+    controls(.05f, 0);
+    mix();
+    render(0, 1);
+    out.restoreLimit = .05f;
+    out.restoreUntil = UINT64_MAX;
+    atomic_store(&out.authorizedRestore, true);
+    atomic_store(&out.allowed, true);
+    mix();
+    render(.05f, 1);
+    CHECK(!atomic_load(&out.bad));
+    OK((*driver)->StopIO(driver, DA_DEVICE, 1));
+    stop();
     (*driver)->Release(driver);
     puts("PASS live WriteMix -> XPC mappings -> FIR -> single gain -> callback; planar, interleaved, "
-         "mute, zero, tail, revoke, hostile packets, full-scale and unmute fences, 36 starts");
+         "mute, zero, tail, revoke, full-scale and unmute fences, already playing at 5%, 37 starts");
 }

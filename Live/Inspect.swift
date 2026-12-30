@@ -82,9 +82,9 @@ struct Endpoint: Codable {
         scalar = read(object,volumeKey,Float(0),output)
         muted = read(object,muteKey,UInt32(0),output).map { $0 != 0 }
     }
-    var eligible: Bool {
+    func eligible(for targetName: String) -> Bool {
         alive && transport == kAudioDeviceTransportTypeDisplayPort && streams == 1 && inputs == 0 && channels == 2 &&
-        hz == 48000 && !uid.isEmpty && uid != virtualUID && name == "DELL U2725QE"
+        hz == 48000 && !uid.isEmpty && uid != virtualUID && name == targetName
     }
 }
 struct Inventory: Codable {

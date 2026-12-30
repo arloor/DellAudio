@@ -7,10 +7,7 @@ private func requireError(_ f: () throws -> Void) {
 private func bind(_ p: inout DailyPolicy, _ s: Scene, _ t: Double) -> UInt64 {
     guard case .wait(.settling, _) = p.observe(s, at: t) else { fatalError("must settle \(s)") }
     guard case .bind(let link, let token) = p.observe(s, at: t + 0.3) else { fatalError("bind") }
-    var routed = s
-    routed.output = .virtual
-    routed.alerts = .virtual
-    precondition(p.established(link, token: token, scene: routed, now: t + 0.4))
+    precondition(p.established(link, token: token, scene: s, now: t + 0.4))
     return token
 }
 
@@ -25,34 +22,35 @@ private func policyCases() {
     for idx in 0..<1000 {
         original = s
         if idx % 2 == 0 {
-            s.output = .quietBuiltin
+            s.output = .foreign
             precondition(p.observe(s, at: now) == .close)
-            if case .wait(.route, _) = p.observe(s, at: now + 0.2) {} else { fatalError("order") }
+            precondition(p.observe(s, at: now + 0.2) == .wait(.otherDevice,nil))
         }
         s.link = nil; s.targetPresent = false
         _ = p.observe(s,at:now+0.7)
         precondition(!p.accepts(original.link!, token: token, scene: original))
-        s.output = .quietBuiltin
-        s.alerts = .quietBuiltin
-        precondition(p.observe(s, at: now+3600) == .wait(.display, nil))
+        s.alerts = .foreign
+        precondition(p.observe(s, at: now+3600) == .wait(s.routed ? .display : .otherDevice, nil))
         now += 3601
         s.targetPresent = true
         s.link = Link(physical: UInt32(idx+105), virtual: 23, frames: 512, session: 44)
+        if !s.routed { precondition(p.observe(s, at: now) == .wait(.otherDevice,nil)) }
+        s.output = .virtual
         token = bind(&p,s,now)
-        s.output = .virtual; s.alerts = .virtual
+        s.alerts = .virtual
         precondition(p.observe(s, at: now+0.5) == .keep)
         now += 1
     }
     s.output = .display
     precondition(p.observe(s,at:now) == .close)
-    precondition(p.observe(s,at:now+3.01) == .relinquish(.manual) && !p.wanted)
-    p.request(true)
+    precondition(p.observe(s,at:now+3.01) == .wait(.otherDevice, nil) && p.wanted)
     s.output = .virtual
     _ = bind(&p,s,now+4)
     s.targetPresent = false; s.link = nil
     precondition(p.observe(s,at:now+5) == .close)
     s.output = .foreign
-    precondition(p.observe(s,at:now+6) == .relinquish(.otherDevice))
+    precondition(p.observe(s,at:now+6) == .wait(.otherDevice, nil) && p.wanted)
+    p.request(false)
     precondition(p.observe(original, at: now + 7) == .wait(.paused, nil))
     p.request(true)
     s = original
@@ -81,36 +79,171 @@ private func safetyCases() throws {
         h.duplicate = i == 4
         h.badDriver = i == 5
         h.user = i == 6 ? 0 : 123
-        h.dOut = i == 7 ? phones : eq
-        h.sOut = i == 8 ? phones : dell
+        h.dOut = i == 7 ? phones : i == 8 ? dell : virtualUID
+        h.sOut = phones
         precondition(!p.current().available)
     }
-    h.sOut = dell
+    h.dOut = virtualUID
+    h.displayName = "DELL Other"
+    precondition(!p.current().available)
+    h.displayName = Build.targetName
     h.dOut = speaker; h.builtin.muted = false
     precondition(!p.current().available)
-    h.dOut = eq
+    h.dOut = virtualUID
     let before = p.current()
     h.switchAfterWrite = true
-    requireError { try p.take(before,link:before.link!) }
+    requireError { try p.prepare(before,link:before.link!) }
     precondition(h.dOut == phones)
-    h.dOut = eq; h.builtin = .safe
+    h.dOut = virtualUID
     let good = p.current()
-    try p.take(good,link:good.link!)
-    precondition(p.current().routed && h.v == .safe)
+    try p.prepare(good,link:good.link!)
+    precondition(p.current().routed && h.v == .safe && h.sOut == phones)
+    h.sOut = virtualUID
     h.dOut = phones
-    try p.restoreLegacy()
-    precondition(h.dOut == phones && h.old == eqInitial)
+    h.v = Level(scalar: 0.25, muted: false)
+    try p.restoreDisplay()
+    precondition(h.dOut == phones && h.sOut == dell && h.v == .safe)
     h.dOut = virtualUID
     h.sOut = virtualUID
     h.device = 0
-    requireError { try p.restoreLegacy() }
+    requireError { try p.restoreDisplay() }
     precondition(h.dOut == virtualUID && h.v == .safe)
     h.device = 97
-        try p.prepareLegacy()
-        precondition(h.old.muted && h.v == .safe && h.dOut == virtualUID)
-    try p.restoreLegacy()
-    precondition(h.dOut == eq && h.old == eqInitial && h.sOut == dell)
+    try p.restoreDisplay()
+    precondition(h.dOut == dell && h.v == .safe && h.sOut == dell)
     print("PASS exact UID, format, protected routes, non-owned alerts, lost-session rejection and rollback")
+}
+
+private func takeoverCases(_ dir: URL) throws {
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    let q = DispatchQueue(label: "takeover")
+    let h = Hardware()
+    let engine = Renderer(h)
+    let lock = try SessionLock(directory: dir)
+    let user = LoginItem(directory: dir, executable: dir.appendingPathComponent("controller"))
+    var status = MenuState()
+    func launch() throws -> Controller {
+        let controller = Controller(queue: q, lock: lock, plane: ControlPlane(sample,h), renderer: engine,
+                                    ledger: try Ledger(directory: dir, build: sample.build), loginItem: user)
+        controller.display = { status = $0 }
+        controller.begin()
+        q.sync {}
+        return controller
+    }
+    let file = dir.appendingPathComponent("transaction.json")
+    func install(_ step: String) throws {
+        try writePrivate(JSONEncoder().encode(["step":step, "build":sample.build]), to: file)
+    }
+    try install("B0-passed")
+    h.dOut = dell
+    var c = try launch()
+    func change(_ update: () -> Void) {
+        q.sync { update(); h.changed?(.topology) }
+    }
+    func connected(_ expected: Level) {
+        for _ in 0..<100 {
+            if q.sync(execute: { status.active && h.v == expected && h.dOut == virtualUID }) { return }
+            usleep(20_000)
+        }
+        fatalError("takeover did not resume: \(status.detail)")
+    }
+    precondition(status.automatic && h.dOut == dell && h.writes.isEmpty)
+    change { h.dOut = phones }
+    change { h.dOut = dell }
+    try install("menu-ready")
+    c.send(.refresh)
+    c.post(.controls)
+    change { h.sOut = phones }
+    precondition(h.dOut == dell && h.takeoverAttempts == 0 && !engine.isRunning)
+    c.send(.automatic(false))
+    c.send(.exit)
+    q.sync {}
+    c = try launch()
+    precondition(!status.automatic && status.first && StateStore(directory: dir).isMissing)
+    precondition(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("lease.json").path))
+    change { h.dOut = phones }
+    change { h.dOut = dell }
+    precondition(h.writes.isEmpty)
+    c.send(.automatic(true))
+    connected(Level(scalar: 0.05, muted: false))
+    precondition(h.sOut == phones && h.takeoverAttempts == 1 && engine.starts == 1)
+    c.send(.level(0.42))
+    c.send(.toggleMute)
+    let remembered = Level(scalar: 0.42, muted: true)
+    change { h.v = .safe; h.dOut = dell }
+    precondition(h.dOut == virtualUID && !engine.isRunning)
+    connected(remembered)
+    precondition(engine.starts == 2 && h.takeoverAttempts == 2)
+    change { h.dOut = dell }
+    for _ in 0..<10 { change {} }
+    precondition(h.takeoverAttempts == 2 && h.dOut == dell && !engine.isRunning)
+    c.send(.pause)
+    change { h.dOut = phones }
+    change { h.dOut = dell }
+    precondition(status.stage == .held && status.canResume && h.takeoverAttempts == 2)
+    c.send(.resume)
+    connected(remembered)
+    c.send(.automatic(false))
+    q.sync { precondition(status.active && !status.automatic && h.dOut == virtualUID) }
+    c.send(.automatic(true))
+    c.send(.directReturn)
+    change {}
+    precondition(!status.automatic && h.dOut == dell && h.sOut == phones)
+    let reopened = try Ledger(directory: dir, build: sample.build)
+    precondition(!reopened.automatic && reopened.value.approved)
+    change { h.dOut = phones }
+    change { h.dOut = dell }
+    precondition(h.dOut == dell && h.takeoverAttempts == 3)
+    c.send(.automatic(true))
+    connected(remembered)
+    let done = DispatchSemaphore(value: 0)
+    c.systemExit { done.signal() }
+    precondition(done.wait(timeout: .now()+2) == .success)
+    h.dOut = dell
+    c = try launch()
+    c.send(.refresh)
+    change { h.sOut = speaker }
+    precondition(status.automatic && h.dOut == dell && h.takeoverAttempts == 4)
+    change { h.dOut = phones; h.device = 0 }
+    change { h.device = 181 }
+    precondition(h.dOut == phones && h.takeoverAttempts == 4)
+    change { h.deviceUID = "same-name"; h.dOut = h.deviceUID }
+    change { h.deviceUID = dell; h.dOut = dell; h.duplicate = true }
+    change { h.duplicate = false; h.badDriver = true }
+    change { h.badDriver = false; h.rate = 44100 }
+    precondition(h.takeoverAttempts == 4)
+    change { h.rate = 48000; h.delayTakeover = true }
+    q.sync { precondition(h.dOut == virtualUID && !status.active); h.delayTakeover = false }
+    connected(remembered)
+    precondition(h.takeoverAttempts == 5 && h.sOut == speaker)
+    change { h.dOut = phones; h.device = 0 }
+    change { h.dOut = dell }
+    change { h.device = 182; h.switchAfterWrite = true }
+    precondition(h.dOut == phones && h.takeoverAttempts == 6 && !engine.isRunning)
+    change { h.user = 0; h.dOut = dell }
+    precondition(status.stage == .inactive && h.takeoverAttempts == 6)
+    change { h.user = 123; h.dOut = phones }
+    change { h.reject = defaultKey; h.dOut = dell }
+    change { h.reject = nil }
+    c.send(.refresh)
+    for _ in 0..<10 { change {} }
+    precondition(h.dOut == dell && h.takeoverAttempts == 7 && !engine.isRunning)
+    change { h.dOut = speaker }
+    change { h.ignoreTakeover = true; h.dOut = dell }
+    change { h.ignoreTakeover = false }
+    precondition(h.dOut == dell && h.takeoverAttempts == 8 && !engine.isRunning)
+    let plane = ControlPlane(sample,h)
+    let stale = plane.current().link!
+    h.user += 1
+    requireError { try plane.takeOver(stale) }
+    h.user -= 1; h.device += 1
+    requireError { try plane.takeOver(stale) }
+    h.device -= 1; h.dOut = phones
+    requireError { try plane.takeOver(stale) }
+    precondition(h.takeoverAttempts == 8 && h.writes.allSatisfy { !$0.hasSuffix(".\(systemKey)") })
+    c.send(.exit)
+    q.sync {}
+    print("PASS display takeover: install guard, first-use preference, 5%, rebind, pause, direct return, KVM, independent alerts, conflicts and rejected/unconfirmed writes")
 }
 
 private func stateCases(_ dir: URL) throws {
@@ -158,18 +291,27 @@ private func stateCases(_ dir: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         try stateCases(folder)
+        try takeoverCases(folder.appendingPathComponent("takeover"))
+        let initial = folder.appendingPathComponent("initial-level.json")
+        for value in [Level(scalar: 0.025, muted: true), Level(scalar: 0.9, muted: false)] {
+            try writePrivate(JSONEncoder().encode(value), to: initial)
+            let restored = try Ledger(directory: folder, build: sample.build)
+            precondition(!restored.value.approved && restored.initialLevel == (value.scalar <= 0.05 ? value : .safe))
+        }
+        try FileManager.default.removeItem(at: initial)
         let q = DispatchQueue(label: "fixtures")
         let h = Hardware()
         let engine = Renderer(h)
         let leg = try Ledger(directory: folder, build: sample.build)
+        try writePrivate(JSONEncoder().encode(["step":"menu-ready","build":sample.build]),
+                         to: folder.appendingPathComponent("transaction.json"))
         let user = LoginItem(directory: folder, executable: folder.appendingPathComponent("controller"))
         let box = try SessionLock(directory: folder)
         requireError { _ = try SessionLock(directory: folder) }
         var status = MenuState()
-        let existing = Legacy(leg)
         func launch() -> Controller {
             let c = Controller(queue: q, lock: box, plane: ControlPlane(sample,h), renderer: engine,
-                               legacy: existing, ledger: leg, loginItem: user)
+                               ledger: leg, loginItem: user)
             c.display = { status = $0 }
             c.begin()
             return c
@@ -182,26 +324,31 @@ private func stateCases(_ dir: URL) throws {
             fatalError("expected \(expected) got \(status.stage): \(status.detail)")
         }
         var c = launch()
-        wait(.available)
-        precondition(h.writes.isEmpty && engine.starts == 0)
+        wait(.off)
+        precondition(h.listening && !status.canResume && !status.usesVirtual)
+        precondition(status.first && engine.starts == 0 && h.writes.isEmpty)
         c.send(.startup(true))
-        q.sync {}
-        precondition(status.startup)
-        c.send(.firstUse)
-        wait(.ready)
-        precondition(!engine.isRunning && h.v == .safe && !leg.value.approved)
-        q.sync { h.device=89 }
+        q.sync { precondition(status.startup); h.dOut = virtualUID }
         c.post(.topology)
-        wait(.error)
-        c.send(.audition)
-        q.sync {}
-        precondition(!engine.isRunning && engine.starts==0)
-        c.send(.firstUse)
-        wait(.ready)
-        c.send(.audition)
+        wait(.working)
+        q.sync { h.dOut = phones }
+        c.post(.topology)
+        wait(.off)
+        precondition(!leg.value.approved && engine.starts == 0 && h.writes.isEmpty)
+        q.sync { h.dOut = virtualUID; h.device = 0 }
+        c.post(.topology)
+        q.sync { precondition(!status.active && !status.canResume); h.device = 89 }
+        c.post(.topology)
         wait(.live)
-        precondition(h.v == Level(scalar: 0.05, muted: false) && engine.checks == 2)
-        precondition(!status.bypass && h.sOut == virtualUID)
+        precondition(h.v == Level(scalar: 0.05, muted: false) && engine.starts == 1)
+        precondition(!status.first && leg.value.approved && StateStore(directory: folder).load()?.level == h.v)
+        print("PASS automatic first selection at 5%, canceled selection and missing display never start playback")
+        precondition(!status.bypass && !status.alertsVirtual && h.sOut == speaker)
+        c.send(.bypass(true))
+        q.sync { precondition(!status.bypass && h.sOut == speaker && engine.isRunning) }
+        q.sync { h.sOut = virtualUID }
+        c.post(.topology)
+        q.sync { precondition(status.alertsVirtual) }
         let starts = engine.starts
         c.send(.bypass(true))
         q.sync {}
@@ -248,11 +395,16 @@ private func stateCases(_ dir: URL) throws {
         precondition(h.v == Level(scalar: 0.625, muted: true))
         q.sync { h.device = 0; h.dOut = speaker; h.sOut = speaker }
         c.post(.topology)
-        wait(.waiting)
+        wait(.other)
         q.sync { h.device = 1234; h.v = Level(scalar: 1, muted: false) }
         c.post(.topology)
+        q.sync {
+            precondition(!engine.isRunning && h.dOut == speaker && h.sOut == speaker)
+            h.dOut = virtualUID; h.sOut = virtualUID
+        }
+        c.post(.topology)
         wait(.muted)
-        precondition(h.v == Level(scalar: 0.625, muted: true) && engine.checks == 2)
+        precondition(h.v == Level(scalar: 0.625, muted: true))
         c.send(.toggleMute)
         wait(.live)
         q.sync { h.v = Level(scalar: 0, muted: false) }
@@ -275,7 +427,7 @@ private func stateCases(_ dir: URL) throws {
         q.sync { h.user = 4242; h.v = Level(scalar: 1, muted: false); h.driver = 227; status = MenuState() }
         c = launch()
         wait(.live)
-        precondition(h.v == Level(scalar: 0.7, muted:false) && engine.checks == 2)
+        precondition(h.v == Level(scalar: 0.7, muted:false))
         precondition(status.bypass && h.sOut == dell)
         c.send(.bypass(false))
         q.sync {}
@@ -323,45 +475,43 @@ private func stateCases(_ dir: URL) throws {
         c.post(.topology)
         q.sync {}
         precondition(h.dOut == phones && h.writes.count == count && !engine.isRunning)
+        precondition(StateStore(directory: folder).load()?.resumeIntent == true)
         q.sync { h.dOut = virtualUID }
-        c.send(.resume)
+        c.post(.topology)
         wait(.live)
         c.send(.bypass(true))
         q.sync {
             precondition(h.sOut == dell && h.dOut == virtualUID)
-            existing.reclaim = h
         }
-        c.send(.rollback)
-        wait(.off)
-        precondition(h.dOut == eq && h.sOut == dell && h.old == eqInitial && !leg.value.ownsLegacy)
-        precondition(StateStore(directory: folder).load()?.resumeIntent == false)
-        print("PASS eqMac reclaim of both routes during return from active bypass")
-        c.send(.bypass(false))
-        q.sync {}
-        let later = Level(scalar:0.21,muted:true)
-        q.sync { h.old=later }
-        c.send(.resume)
+        c.send(.directReturn)
+        wait(.other)
+        precondition(h.dOut == dell && h.sOut == dell && h.v == .safe && !status.usesVirtual)
+        precondition(StateStore(directory: folder).load()?.resumeIntent == true && h.listening)
+        q.sync { h.dOut = virtualUID; h.sOut = virtualUID }
+        c.post(.topology)
         wait(.live)
-        precondition(status.original==21 && status.originalMuted && h.v.scalar==0.7)
-        q.sync { h.old=Level(scalar:0.91,muted:false) }
+        precondition(h.v.scalar == 0.7)
         c.send(.startup(false))
-        wait(.off)
-        q.sync {}
-        precondition(!status.startup && !engine.isRunning && h.dOut == eq && h.sOut == dell && h.old==later)
+        wait(.held)
+        precondition(!status.startup && !engine.isRunning && h.dOut == virtualUID && h.v == .safe)
         precondition(!FileManager.default.fileExists(atPath:user.url.path))
         c.send(.resume)
         wait(.live)
         q.sync { h.device=0 }
         c.post(.topology)
         wait(.waiting)
-        c.send(.rollback)
+        c.send(.directReturn)
         wait(.error)
-        precondition(leg.value.reverting && status.primary == "重试切回 eqMac" && !engine.isRunning)
+        precondition(status.usesVirtual && h.v == .safe && !engine.isRunning)
         q.sync { h.device=58 }
         c.post(.topology)
-        c.send(.rollback)
+        c.send(.directReturn)
         wait(.off)
-        precondition(!leg.value.reverting && h.old==later && !leg.value.ownsLegacy)
+        precondition(!status.usesVirtual && h.dOut == dell && h.sOut == dell)
+        q.sync { h.dOut = virtualUID; h.sOut = virtualUID }
+        c.post(.topology)
+        wait(.held)
+        precondition(!engine.isRunning)
         c.send(.resume)
         wait(.live)
         q.sync { h.reject = systemKey }
@@ -374,22 +524,11 @@ private func stateCases(_ dir: URL) throws {
         c.send(.bypass(true))
         q.sync { h.sOut = phones }
         c.post(.topology)
-        wait(.error)
-        precondition(h.sOut == phones && h.v == .safe && !engine.isRunning)
-        q.sync { h.sOut = virtualUID }
-        c.send(.resume)
-        wait(.live)
-        c.send(.rollback)
-        wait(.off)
-        c.send(.resume)
-        wait(.live)
-        try q.sync { try leg.update { $0.eq = LegacyPID(pid: 111, birth: 1) } }
-        c.send(.quitEQ)
-        wait(.held)
-        precondition(status.independent && leg.value.eq == nil && h.v == .safe && !engine.isRunning)
-        c.send(.resume)
-        wait(.live)
-        precondition(status.independent && status.eqAvailable)
+        q.sync {
+            precondition(h.sOut == phones && !status.bypass && !status.alertsVirtual && engine.isRunning)
+            h.sOut = virtualUID
+        }
+        c.post(.topology)
         c.send(.bypass(true))
         q.sync { h.device=0; h.sOut=speaker }
         c.post(.topology)
@@ -400,40 +539,51 @@ private func stateCases(_ dir: URL) throws {
         q.sync { h.device=95 }
         c.post(.topology)
         wait(.live)
-        precondition(!status.bypass && h.sOut == virtualUID)
+        precondition(!status.bypass && h.sOut == speaker)
         c.send(.exit)
         q.sync {}
         precondition(h.dOut == virtualUID && h.v == .safe && !engine.isRunning)
-        print("PASS explicit eqMac quit, disable bypass while offline, no automatic relaunch on exit")
-        try leg.update { $0.ownsLegacy=false; $0.helper=false; $0.quitEQ=nil }
-        let bare = Baseline(build:sample.build,user:getuid(),targetUID:dell,eqUID:eq,builtinUID:speaker,
-                            eqLevel:.safe,eqSHA:nil,helperSHA:nil,plistSHA:nil,receipt:hash)
-        let plain = Legacy(leg)
-        plain.canReturn = false
-        q.sync { h.dOut = dell; h.sOut = dell; status = MenuState() }
-        c = Controller(queue:q,lock:box,plane:ControlPlane(bare,h),renderer:engine,legacy:plain,
-                       ledger:leg,loginItem:user)
-        c.display = { status = $0 }
-        c.begin()
-        wait(.off)
+        let reopened = try Ledger(directory: folder, build: sample.build)
+        precondition(reopened.value.approved && status.usesVirtual)
+        requireError { _ = try Ledger(directory: folder, build: "wrong") }
+        q.sync { status = MenuState() }
+        c = launch()
+        wait(.held)
+        precondition(!engine.isRunning && h.v == .safe)
         c.send(.resume)
         wait(.live)
-        precondition(!status.eqAvailable && h.dOut == virtualUID && h.sOut == virtualUID)
+        precondition(h.dOut == virtualUID && h.sOut == speaker)
+        q.sync { h.sOut = virtualUID }
+        c.post(.topology)
         c.send(.bypass(true))
         q.sync {}
         precondition(h.sOut == dell)
         c.send(.pause)
         wait(.held)
         precondition(h.sOut == virtualUID && h.dOut == virtualUID && h.v == .safe)
-        c.send(.rollback)
-        wait(.error)
-        precondition(h.sOut == virtualUID && h.dOut == virtualUID)
         c.send(.directReturn)
-        wait(.other)
+        wait(.off)
         precondition(h.sOut == dell && h.dOut == dell && h.v == .safe && !engine.isRunning)
+        c.send(.exit)
+        q.sync { h.dOut = virtualUID; status = MenuState() }
+        let stateFile = folder.appendingPathComponent("state.json")
+        try Data("corrupt".utf8).write(to: stateFile)
+        let countBeforeDamage = engine.starts
+        c = launch()
+        wait(.held)
+        precondition(!engine.isRunning && engine.starts == countBeforeDamage && status.level == .safe)
+        c.send(.exit)
+        q.sync { status = MenuState() }
+        try FileManager.default.removeItem(at: stateFile)
+        c = launch()
+        wait(.held)
+        precondition(!engine.isRunning && engine.starts == countBeforeDamage)
+        c.send(.exit)
+        q.sync {}
+        print("PASS lost or corrupt saved levels do not trigger first-use unmute")
         print("PASS standalone pause, no implicit direct fallback, explicitly confirmed return")
-        print("PASS rejected notification write, external headphone override and eqMac handoff")
-        print("PASS same-UID live ID swap 89 -> 55, stale first-use rejection, sleep/wake, late full scale, login disable, offline rollback retry")
+        print("PASS rejected notification write, external headphone override and approval reload")
+        print("PASS same-UID live ID swap 89 -> 55, first selection, sleep/wake, late full scale, login disable, offline rollback retry")
         print("PASS real Swift controller with isolated endpoints: first use, KVM, mute, zero, restart, new login, pause, resume, headphones, rollback")
     }
 }

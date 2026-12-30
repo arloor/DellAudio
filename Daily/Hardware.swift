@@ -2,7 +2,7 @@ import Foundation
 import CoreAudio
 
 enum AudioEvent: Equatable {
-    case topology, controls, restart, wake, sleep, session, legacy
+    case topology, controls, restart, wake, sleep, session
 }
 
 final class Hardware {
@@ -25,12 +25,22 @@ final class Hardware {
     func inventory() -> Inventory { Inventory() }
     func login() -> UInt32 { da_login_session(owner) }
 
-    func write(object: UInt32, uid: String, key: UInt32, scope: UInt32, bits: UInt32) throws {
+    func write(object: UInt32, uid: String, key: UInt32, scope: UInt32, bits: UInt32,
+               takingOver link: Link? = nil) throws {
         let id = object == systemID ? bits : object
         try ensure(login() != 0 && string(id, kAudioDevicePropertyDeviceUID) == uid,
                    "写入前设备或登录会话已变更")
-        let changeDefault = object == systemID && scope == global && (key == defaultKey || key == systemKey)
-        let changeControl = object != systemID && scope == output && (key == muteKey || key == volumeKey)
+        if let link {
+            try ensure(object == systemID && scope == global && key == defaultKey &&
+                       uid == virtualUID && bits == link.virtual && login() == link.session &&
+                       string(link.physical, kAudioDevicePropertyDeviceUID) == Build.targetUID &&
+                       read(systemID, defaultKey, UInt32(0)) == link.physical,
+                       "媒体输出已变化，取消自动接管")
+        }
+        let changeDefault = object == systemID && scope == global &&
+            ((key == systemKey && (uid == virtualUID || uid == Build.targetUID)) ||
+             (key == defaultKey && (uid == Build.targetUID || link != nil)))
+        let changeControl = object != systemID && uid == virtualUID && scope == output && (key == muteKey || key == volumeKey)
         try ensure(changeDefault || changeControl, "无效音频操作")
         var address = AudioObjectPropertyAddress(mSelector: key, mScope: scope, mElement: 0)
         var data = bits

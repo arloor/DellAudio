@@ -9,17 +9,6 @@
 int main(int argc, char **argv) {
     setvbuf(stdout,NULL,_IOLBF,0);
     if(argc!=2 || !da_parent_is_signed(getppid(),PARENT_REQUIREMENT)) return 68;
-    if(!strcmp(argv[1],"--preview")) {
-        puts("ready mode=2 generation=51 mapping=1+1 verified=1");
-        puts("exit=0 reason=preview-silent callbacks=42 frames=0");
-        return 0;
-    }
-    if(!strcmp(argv[1],"--calibrate-virtual")) {
-        puts("virtual-only scalar=0.06250 measured=1.0000000");
-        puts("virtual-only scalar=0.12500 measured=1.0000000");
-        puts("exit=0 reason=unity-confirmed callbacks=0 frames=0");
-        return 0;
-    }
     struct stat st;
     if(strcmp(argv[1],"--managed") || fstat(0,&st) || !S_ISFIFO(st.st_mode)) return 2;
     // Split a line to exercise the stream reader.

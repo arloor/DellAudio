@@ -1,8 +1,6 @@
 // All IPC, page management and retries live on a serial control queue.
 #include "Live.h"
-#include "Identity.h"
-#include "BrokerRequirement.h"
-#include "Proof.h"
+#include "../Live/Enrollment.h"
 #include <dispatch/dispatch.h>
 
 static dispatch_queue_t queue;
@@ -92,7 +90,7 @@ static void receive(xpc_object_t event) {
     }
     if (kind == READY && g == serial && pending && pages.page &&
         atomic_load(&pages.reply->echo) == pages.page->challenge && da_open(&pages.ring)) {
-        if ((mode == LISTEN || mode == CALIBRATE) && !da_stage(&pages)) {
+        if (mode == LISTEN && !da_stage(&pages)) {
             lost();
             return;
         }
@@ -111,7 +109,7 @@ static void connect_broker(void) {
         xpc_connection_create_mach_service(SERVICE_NAME, queue, XPC_CONNECTION_MACH_SERVICE_PRIVILEGED);
     if (!conn)
         return;
-    if (xpc_connection_set_peer_code_signing_requirement(conn, BROKER_REQUIREMENT)) {
+    if (xpc_connection_set_peer_code_signing_requirement(conn, da_enrollment.peer)) {
         xpc_connection_set_event_handler(conn, ^(xpc_object_t msg) {
           (void)msg;
         });
@@ -157,9 +155,9 @@ void da_bridge_change(void) {
     if (!queue)
         return;
     dispatch_async(queue, ^{
-      if (!active || mode == OBSERVE || mode == PREVIEW)
+      if (!active || mode != LISTEN)
           return;
-      if (mode == LISTEN && !refreshing && da_open(&pages.ring))
+      if (!refreshing && da_open(&pages.ring))
           send_owned(channel, packet(PULSE, serial));
       if (atomic_load(&pages.page->production.finished)) {
           // A clean stop drains at the reader. Rebuild on a new Start.

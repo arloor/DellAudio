@@ -7,12 +7,17 @@ import pathlib
 import plistlib
 import re
 import stat
+import sys
 import subprocess as sp
 import tempfile
 import time
 
 Path = pathlib.Path
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = (Path.home()/'Library/Application Support/DellAudio Packages' if getattr(sys,'frozen',False)
+        else Path(__file__).resolve().parents[1])
+if getattr(sys,'frozen',False) and sys.argv[1:]==['--self-test']:
+    # macOS spells its temporary directory /var/... (a link to /private/var).
+    ROOT=Path(sys._MEIPASS).resolve()/'fixture-root'
 BUILD = ROOT/'build'
 PRIVATE = BUILD/'private'
 STATE = Path.home()/'Library/Application Support/DellAudio'
@@ -22,22 +27,13 @@ DAILY = LABEL+'.daily'
 LOGIN = Path.home()/'Library/LaunchAgents'/(DAILY+'.plist')
 BROKER = LABEL+'.broker'
 LA = LABEL+'.agent'
-LEGACY = 'com.arloor.dell-audio-restore'
 GUI = 'gui/'+str(os.getuid())
-RESTORE = Path.home()/'Library/LaunchAgents'/(LEGACY+'.plist')
-ROLD = Path.home()/'Library/Application Support/DellAudioRestore/DellAudioRestore'
-EQ = Path('/Applications/eqMac.app/Contents/MacOS/eqMac')
-# Invalid as a cdhash. Keep it longer than Swift's inline string representation
-# so the standalone binding can also be audited in the signed executable.
-NO_EQ_PIN = 'DellAudio-no-eqMac-binding'
 DRV = Path('/Library/Audio/Plug-Ins/HAL/DellAudio.driver')
 HELP = Path('/Library/PrivilegedHelperTools')/LABEL
 PLIST = Path('/Library/LaunchDaemons')/(BROKER+'.plist')
 VUID = LABEL+'.output'
-TARGET = 'DELL U2725QE'
-EQ_OUTPUT = TARGET+' (eqMac)'
+TARGETS = ('DELL U2723QE', 'DELL U2725QE')
 DPORT = int.from_bytes(b'dprt','big')
-BUILTIN = int.from_bytes(b'bltn','big')
 FILES = {
     'DellAudio.driver/Contents/MacOS/DellAudio':(DRV/'Contents/MacOS/DellAudio','_coreaudiod','0750'),
     'DellAudio.driver/Contents/Info.plist':(DRV/'Contents/Info.plist','wheel','0644'),
@@ -85,11 +81,11 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
 
 def source_hashes():
-    entries=[ROOT/'Makefile',ROOT/'Vendor/AppleNullAudio/LICENSE.txt']
+    entries=[ROOT/'VERSION',ROOT/'Makefile',ROOT/'Vendor/AppleNullAudio/LICENSE.txt']
     for directory in ('Live','Broker','Driver','Engine','Shared','Scripts','Tests/Live',
                       'Tests/Daily','Daily','Tools','Service'):
         entries.extend(p for p in (ROOT/directory).iterdir()
-                       if p.is_file() and p.suffix in {'.c','.h','.swift','.py','.sh','.plist'})
+                       if p.is_file() and p.suffix in {'.c','.h','.swift','.py','.sh','.plist','.txt'})
     return {str(p.relative_to(ROOT)):sha(p) for p in sorted(entries)}
 
 def current(*,testing=False):
@@ -114,9 +110,7 @@ def processes(command):
 
 def snapshot(package):
     sample=json.loads(capture(package/'Inspect',timeout=8))
-    sample.update(eqMac=processes(EQ),restore=processes(ROLD),
-                  restoreLoaded=loaded(LEGACY),agentLoaded=loaded(LA),brokerLoaded=loaded(BROKER,'system'),
-                  legacyFiles={str(p):sha(p) for p in (EQ,ROLD,RESTORE) if p.is_file()},
+    sample.update(agentLoaded=loaded(LA),brokerLoaded=loaded(BROKER,'system'),
                   console=os.stat('/dev/console').st_uid,user=os.getuid(),
                   system=capture('/usr/bin/sw_vers','-productVersion').strip())
     return sample
@@ -127,35 +121,24 @@ def device(snap,uid):
     return found[0]
 
 def target(snap):
-    found=[x for x in snap['devices'] if x['name']==TARGET and x.get('transport')==DPORT
+    found=[x for x in snap['devices'] if x['name'] in TARGETS and x.get('transport')==DPORT
            and x['alive'] and x['streams']==1 and x['inputs']==0 and x.get('channels')==2
            and x.get('hz')==48000 and x['uid'] and x['uid']!=VUID]
-    require(len(found)==1,'expected exactly one live stereo 48 kHz DELL U2725QE DisplayPort output')
-    return found[0]
+    require(len(found)==1,'expected exactly one live stereo 48 kHz DisplayPort output: '+' or '.join(TARGETS))
+    t=found[0]
+    require(sum(d['uid']==t['uid'] for d in snap['devices'])==1,'ambiguous display UID')
+    return t
+
+def check_outputs(snap):
+    for key,label in (('dOut','媒体'),('sOut','系统提示音')):
+        require(snap[key]!=VUID,'请将'+label+'切到 DellAudio 以外的任意输出设备')
+        device(snap,snap[key])
 
 def environment(snap):
-    t=target(snap)
     require(snap['console']==os.getuid()!=0 and snap['user']==os.getuid(),'console owner')
-    require(snap['sOut']==t['uid'],'unexpected system alert output')
-    old=device(snap,snap['dOut'])
-    if old['uid']==t['uid']:
-        require(not snap['eqMac'],'quit eqMac or select its verified output first')
-    else:
-        require(old['uid']=='EQMOutputCapture' and old['name']==EQ_OUTPUT and
-                old.get('scalar') is not None and 0<=old['scalar']<=1 and type(old.get('muted')) is bool and
-                len(snap['eqMac'])==1 and 'T' not in snap['eqMac'][0]['state'] and
-                str(EQ) in snap['legacyFiles'],'expected original Dell or running eqMac with controls')
-    builtins=[x for x in snap['devices'] if x.get('transport')==BUILTIN and x['streams']]
-    require(len(builtins)==1 and all(x.get('muted') is True and x.get('scalar')==0 for x in builtins),
-            'built-in output is not already muted at zero')
-    require(not snap['agentLoaded'],'legacy renderer active')
-    helper=[str(p) in snap['legacyFiles'] for p in (ROLD,RESTORE)]
-    if any(helper) or snap['restoreLoaded'] or snap['restore']:
-        require(all(helper) and len(snap['restore'])<=1 and bool(snap['restore'])==snap['restoreLoaded'],
-                'incomplete or unknown legacy helper')
-        info=plistlib.loads(RESTORE.read_bytes())
-        require(info['Label']==LEGACY and info['ProgramArguments']==[str(ROLD)],'restore plist changed')
-    return t
+    require(not snap['agentLoaded'],'renderer active')
+    check_outputs(snap)
+    return target(snap)
 
 def protected():
     result={}
@@ -220,14 +203,15 @@ def preflight(package,save=True):
         path=PRIVATE/('preflight-'+now()+'.json')
         atomic(path,s)
         print('Private inventory',path)
-    t=environment(s)
+    t=target(s)
     console=capture('/bin/launchctl','print',GUI,timeout=5)
     asid=re.search(r'^\s*asid = (\d+)\s*$',console,re.M)
     require(asid and capture(package/'Identity','--session').strip()==asid[1],
             'application and GUI audit sessions differ')
-    require(hashlib.sha256(t['uid'].encode()).hexdigest()==m['targetSHA256'],'display UID changed')
-    mode='standalone' if s['dOut']==t['uid'] else 'eqMac'
-    print('PASS read-only preflight |',s['system'],mode,'| alerts on Dell | stereo 48 kHz | builtin silent | paths clear')
+    require(hashlib.sha256(t['uid'].encode()).hexdigest()==m['targetSHA256'] and t['name']==m['targetName'],
+            'display binding changed')
+    environment(s)
+    print('PASS read-only preflight |',s['system'],t['name'],'| stereo 48 kHz | current outputs unchanged | paths clear')
     return s
 
 if __name__=='__main__':

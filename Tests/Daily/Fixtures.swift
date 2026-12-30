@@ -3,16 +3,13 @@
 import Foundation
 import CoreAudio
 
-enum AudioEvent { case topology, controls, restart, wake, sleep, session, legacy }
-let eq = "EQMOutputCapture"
+enum AudioEvent { case topology, controls, restart, wake, sleep, session }
 let dell = "fixture.bound"
 let speaker = "fixture.builtin"
 let phones = "fixture.phones"
 let mic = "fixture.input"
-let eqInitial = Level(scalar: 0.50883555, muted: false)
 let hash = String(repeating: "a", count: 64)
-let sample = Baseline(build: "fixture", user: getuid(), targetUID: dell, eqUID: eq, builtinUID: speaker,
-                      eqLevel: eqInitial, eqSHA: hash, helperSHA: hash, plistSHA: hash, receipt: hash)
+let sample = Baseline(build: "fixture", user: getuid(), targetUID: dell, receipt: hash)
 
 final class Hardware {
     var changed: ((AudioEvent) -> Void)?
@@ -21,18 +18,27 @@ final class Hardware {
     var channels = 2
     var rate = 48000
     var driver: UInt32 = 105
-    var dOut = eq
-    var sOut = dell
+    var displayName = Build.targetName
+    var dOut = phones
+    var sOut = speaker
     var v = Level(scalar: 1, muted: false)
-    var old = eqInitial
-    var builtin = Level.safe
+    var builtin = Level(scalar: 1, muted: false)
     var user: UInt32 = 123
     var writes: [String] = []
+    var listening = false
     var reject: UInt32?
     var switchAfterWrite = false
+    var takeoverAttempts = 0
+    var ignoreTakeover = false
+    var delayTakeover = false
+    private var pendingReads = 0
     var badDriver = false
     var duplicate = false
     func inventory() -> Inventory {
+        if pendingReads > 0 {
+            pendingReads -= 1
+            if pendingReads == 0 { dOut = virtualUID }
+        }
         func outputDevice(_ id: UInt32, _ uid: String, _ name: String, _ kind: UInt32, _ level: Level? = nil) -> [String: Any] {
             var entry: [String: Any] = [
                 "id": id, "name": name, "uid": uid, "transport": kind, "alive": true, "streams": 1,
@@ -47,88 +53,71 @@ final class Hardware {
             return entry
         }
         var all = [
-            outputDevice(18, eq, "DELL U2725QE (eqMac)", kAudioDeviceTransportTypeVirtual, old),
             outputDevice(19, speaker, "Speaker", kAudioDeviceTransportTypeBuiltIn, builtin),
-            outputDevice(20, phones, "Headphones", kAudioDeviceTransportTypeBluetooth, .safe)]
+            outputDevice(20, phones, "Headphones", kAudioDeviceTransportTypeBuiltIn, .safe)]
         if driver != 0 { all.append(outputDevice(driver, virtualUID, "virtual", kAudioDeviceTransportTypeVirtual, v)) }
         if device != 0 {
-            all.append(outputDevice(device, deviceUID, "DELL U2725QE", kAudioDeviceTransportTypeDisplayPort))
-            if duplicate { all.append(outputDevice(device+1, deviceUID, "DELL U2725QE", kAudioDeviceTransportTypeDisplayPort)) }
+            all.append(outputDevice(device, deviceUID, displayName, kAudioDeviceTransportTypeDisplayPort))
+            if duplicate { all.append(outputDevice(device+1, deviceUID, displayName, kAudioDeviceTransportTypeDisplayPort)) }
         }
         let raw = try! JSONSerialization.data(withJSONObject: ["devices": all, "time":1, "dOut":dOut,
                                                                "sOut":sOut, "microphone":mic])
         return try! JSONDecoder().decode(Inventory.self, from: raw)
     }
-    func write(object: UInt32, uid: String, key: UInt32, scope: UInt32, bits: UInt32) throws {
+    func write(object: UInt32, uid: String, key: UInt32, scope: UInt32, bits: UInt32,
+               takingOver link: Link? = nil) throws {
+        if let link {
+            precondition(key == defaultKey && uid == virtualUID && dOut == dell &&
+                         inventory().scene(sample, login: user).link == link)
+            takeoverAttempts += 1
+            if ignoreTakeover { return }
+        }
         guard reject != key else { throw DailyFailure.reason("simulated failure") }
         precondition(user != 0 && uid != speaker && uid != phones && uid != mic)
         writes.append("\(uid).\(key)")
         if object == systemID {
             precondition(scope == global && inventory().unique(uid)?.id == bits)
-            precondition([eq, virtualUID, dell].contains(uid))
-            if uid == virtualUID && key == defaultKey { precondition(v == .safe) }
-            if key == defaultKey { dOut = uid }
+            precondition([virtualUID, dell].contains(uid))
+            if key == defaultKey && link == nil { precondition(uid == dell && dOut == virtualUID && v == .safe) }
+            if key == defaultKey && link != nil && delayTakeover { pendingReads = 3 }
+            else if key == defaultKey { dOut = uid }
             else if key == systemKey { sOut = uid }
             else { preconditionFailure("unexpected system write") }
         } else {
-            precondition(scope == output && (uid == virtualUID || uid == eq))
+            precondition(scope == output && uid == virtualUID)
             precondition(inventory().unique(uid)?.id == object)
-            var value = uid == virtualUID ? v : old
+            var value = v
             if key == volumeKey { value.scalar = Float(bitPattern: bits) }
             else if key == muteKey { value.muted = bits != 0 }
             else { preconditionFailure("unexpected control write") }
             precondition(value.valid)
-            if uid == virtualUID { v = value } else { old = value }
+            v = value
         }
         if switchAfterWrite { dOut = phones; switchAfterWrite = false }
     }
     func login() -> UInt32 { user }
-    func reset() {}
-    func updateListeners(_ snap: Inventory, targetUID: String) throws { precondition(targetUID == dell) }
-}
-final class Legacy {
-    var canReturn = true
-    var ledger: Ledger
-    func quitPaused() throws { try ledger.update { $0.eq = nil } }
-    init(_ ledger: Ledger) { self.ledger = ledger }
-    func claim(session: UInt32) throws {
-        try ledger.update { $0.ownsLegacy = true; $0.session = session; $0.helper = true }
-    }
-    var reclaim: Hardware?
-    func resumeEQ(openIfMissing: Bool) throws {
-        if openIfMissing, let h = reclaim {
-            h.dOut = eq
-            h.sOut = eq
-            reclaim = nil
-        }
-    }
-    func resumeHelper() throws { try ledger.update { $0.ownsLegacy = false; $0.helper = false } }
-    func resumePaused() throws {}
+    func reset() { listening = false }
+    func updateListeners(_ snap: Inventory, targetUID: String) throws { precondition(targetUID == dell); listening = true }
 }
 final class Renderer {
     var stats = RenderStats()
     var interrupted: ((Int32) -> Void)?
     var isRunning = false
-    var checks = 0
     var starts = 0
     var forbid = false
     var changeOnArm: Level?
     var gated = false
     let h: Hardware
     init(_ h: Hardware) { self.h = h }
-    func initialCheck() throws {
-        precondition(!isRunning && h.v == .safe)
-        checks += 1
-    }
     func openSilent() throws {
-        precondition(h.v == .safe && h.dOut == virtualUID && h.sOut == virtualUID &&
+        precondition(h.v == .safe && h.dOut == virtualUID &&
                      h.device != 0 && h.rate == 48000 && h.deviceUID == dell && !isRunning)
         if forbid { throw DailyFailure.reason("rejected agent") }
         gated = true
         isRunning = true
     }
     func authorize(_ value: Level) throws {
-        precondition(gated && value.valid && value == h.v && h.dOut == virtualUID && h.sOut == virtualUID)
+        precondition(gated && value.valid && value == h.v && h.dOut == virtualUID)
         isRunning = true
         if let changeOnArm { h.v = changeOnArm; self.changeOnArm = nil }
         gated = false

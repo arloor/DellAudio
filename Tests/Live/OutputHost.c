@@ -1,7 +1,7 @@
 // Link the shipping AUHAL control code ONLY to this model. Test runner checks
 // imports and frameworks before execution. No AudioToolbox/CoreAudio linkage.
 #include "../../Live/Output.h"
-#include "Binding.h"
+#define BOUND_UID "fixture.display"
 #include <assert.h>
 #include <stdio.h>
 enum { DISPLAY = 95, VIRTUAL = 310, SPEAKER = 7, STREAM = 1000 };
@@ -200,15 +200,13 @@ int main(void) {
         Output o = {0};
         AudioDeviceID display, virt;
         if (fault == ALERT) {
-            assert(!read_route(&display, &virt, true, true));
-            assert(!read_route(&display, &virt, false, false));
-            assert(read_route(&display, &virt, false, true) && display == DISPLAY && virt == VIRTUAL);
+            assert(read_route(&display, &virt, true));
             foreignAlert = true;
-            assert(!read_route(&display, &virt, false, true));
+            assert(read_route(&display, &virt, false) && display == DISPLAY && virt == VIRTUAL);
             foreignAlert = false;
         }
-        bool pass = read_route(&display, &virt, true, false);
-        bool valid = fault == OK || fault == PLANAR;
+        bool pass = read_route(&display, &virt, true);
+        bool valid = fault == OK || fault == PLANAR || fault == ALERT;
         assert(pass ==
                (valid || fault == FALLBACK_BEFORE || fault == FALLBACK_AFTER || fault == TOO_LARGE));
         assert(!open_output(&o, &m, SPEAKER));
@@ -230,7 +228,7 @@ int main(void) {
         close_output(&o);
         assert(!running && !instances && !o.page && !atomic_load(&o.allowed));
     }
-    assert(starts == 3);
+    assert(starts == 4);
     unmap_pair(&m);
     puts("PASS modeled AUHAL 16 conditions: UID, wrong route, device loss, pre/post-start fallback, "
          "gate, silent callbacks, rebinding");

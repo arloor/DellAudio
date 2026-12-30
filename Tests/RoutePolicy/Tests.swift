@@ -6,7 +6,7 @@ let original = Device(uid: target, id: 88)
 let active = Level(scalar: 0.686, muted: false)
 let quiet = Level(scalar: 0.686, muted: true)
 let zeroLevel = Level(scalar: 0, muted: false)
-let base = Snapshot(device: original, output: .fallback, alert: .virtual, controls: .safe)
+let base = Snapshot(device: original, output: .virtual, alert: .virtual, controls: .safe)
 
 func require(_ test: @autoclosure () -> Bool, _ line: Int = #line) {
     if !test() {
@@ -30,11 +30,6 @@ struct Model {
         case .restore(let value):
             if snapshot.device?.uid != target || !value.valid { protectedWrites += 1 }
             snapshot.controls = value
-        case .selectVirtual:
-            if snapshot.device?.uid != target || snapshot.controls != policy.saved?.level {
-                protectedWrites += 1
-            }
-            snapshot.output = .virtual
         case .routeAlert(let output):
             if output != .virtual && output != .physical(target) { protectedWrites += 1 }
             snapshot.alert = output
@@ -61,6 +56,8 @@ struct Model {
     }
     mutating func take(_ level: Level = active, _ now: Double = 0) {
         settle(.confirm(target, level), now)
+        require(snapshot.alert == .virtual)
+        settle(.strict(false), now)  // explicitly opt in for direct-alert tests
         require(policy.owned && snapshot.controls == level && snapshot.output == .virtual)
         require(snapshot.alert == (level.quiet ? .virtual : .physical(target)))
         require((snapshot.openID == nil) == level.quiet)
@@ -87,9 +84,9 @@ enum Input {
     }
 }
 
-// Original DellAudioRestore/Tests.swift inputs, same order and times.
+// Replay the original reconnect traces in event order, preserving timing.
 // A user-provided zero is never a trigger to restore a nonzero value.
-func legacy() {
+func reconnectTraces() {
     let cases: [[(Double, Input)]] = [
         [(0,.normal),(2,.off),(14,.dp),(15,.zero),(16,.zero),(16.6,.zero),(18,.zero)],
         [(0,.zero),(2,.zero)],
@@ -106,7 +103,6 @@ func legacy() {
     ]
     for (index,trace) in cases.enumerated() {
         var m = Model()
-        var gaveUp = false
         for (i, pair) in trace.enumerated() {
             let (t, input) = pair
             m.snapshot.device = input.device
@@ -121,19 +117,14 @@ func legacy() {
                     require(!m.log[prior...].contains { if case .restore = $0 { return true }; return false })
                 }
             } else {
-                if input == .headphones { gaveUp = true }
-                m.snapshot.output = gaveUp ? .other("earbuds") : .fallback
+                m.snapshot.output = input == .headphones ? .other("earbuds") : .fallback
                 m.settle(.observe, t)
-            }
-            if gaveUp {
-                require(!m.policy.owned && m.snapshot.openID == nil && m.policy.saved?.resumeIntent == false)
+                require(!m.policy.owned && m.snapshot.openID == nil && m.policy.saved?.resumeIntent == true)
             }
         }
-        if !gaveUp {
-            require(m.policy.saved?.level == (index == 2 ? .safe : zeroLevel))
-            require(m.snapshot.openID == nil && m.snapshot.alert == .virtual)
-        }
-        print("legacy \(index + 1) events=\(trace.count) zeroRepairs=0 protected=\(m.protectedWrites)")
+        require(m.policy.saved?.level == (index == 2 ? .safe : zeroLevel))
+        require(m.snapshot.openID == nil && m.snapshot.alert == .virtual)
+        print("trace \(index + 1) events=\(trace.count) zeroRepairs=0 protected=\(m.protectedWrites)")
     }
 }
 
@@ -145,7 +136,7 @@ func topology() {
     m.settle(.observe, 1)
     require(m.log.isEmpty)
     m.take(active, 2)
-    require(m.log == [.restore(active), .selectVirtual, .routeAlert(.physical(target)), .start(target, 88)])
+    require(m.log == [.restore(active), .start(target, 88), .routeAlert(.physical(target))])
     m.snapshot.output = .fallback
     m.settle(.observe, 3)
     require(m.snapshot.openID == nil && m.snapshot.output == .fallback)
@@ -154,6 +145,9 @@ func topology() {
     require(m.snapshot.alert == .virtual && m.policy.saved?.resumeIntent == true)
     m.snapshot.controls = .safe
     m.snapshot.device = Device(uid: target, id: 911)
+    m.settle(.observe, 3603)
+    require(m.snapshot.output == .fallback && m.snapshot.openID == nil)
+    m.snapshot.output = .virtual
     m.settle(.observe, 3604)
     require(m.snapshot.openID == 911 && m.snapshot.controls == active)
     m.snapshot.device = Device(uid: "fixture:other", id: 911)
@@ -166,6 +160,17 @@ func topology() {
     m.snapshot.output = .physical(target)
     m.settle(.manualOutput, 3608)
     require(!m.policy.owned && m.snapshot.output == .physical(target))
+
+    var independent = Model()
+    independent.snapshot.alert = .other("headphones")
+    independent.settle(.confirm(target, active), 0)
+    require(independent.snapshot.alert == .other("headphones") && independent.snapshot.openID == 88)
+    independent.snapshot.output = .other("headphones")
+    independent.settle(.manualOutput, 1)
+    require(independent.snapshot.openID == nil && independent.policy.saved?.resumeIntent == true)
+    independent.snapshot.output = .virtual
+    independent.settle(.observe, 2)
+    require(independent.snapshot.alert == .other("headphones") && independent.snapshot.openID == 88)
 
     var other = Model()
     other.take()
@@ -313,6 +318,9 @@ func cycles() {
         require(m.snapshot.openID == nil && m.policy.saved?.resumeIntent == true)
         m.snapshot.device = Device(uid: target, id: UInt32(i + 100))
         m.snapshot.controls = .safe
+        m.settle(.observe, at + 1)
+        require(m.snapshot.openID == nil && m.snapshot.output == .fallback)
+        m.snapshot.output = .virtual
         m.settle(.observe, at + 2)
         require(m.snapshot.openID == UInt32(i + 100) && m.snapshot.controls == active)
     }
@@ -401,7 +409,7 @@ func persistence() throws {
 
 @main struct Tests {
     static func main() throws {
-        legacy()
+        reconnectTraces()
         topology()
         controls()
         ordering()

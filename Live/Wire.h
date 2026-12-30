@@ -12,7 +12,7 @@
 #define SERVICE_NAME "com.arloor.dellaudio.broker"
 #define INSTALL_ROOT "/Library/PrivilegedHelperTools/com.arloor.dellaudio"
 #define VIRTUAL_UID "com.arloor.dellaudio.output"
-enum Mode { OBSERVE = 1, PREVIEW, LISTEN, CALIBRATE };
+enum Mode { OBSERVE = 1, LISTEN = 3 };
 enum Kind { HELLO_DRIVER = 1, HELLO_AGENT, PREPARE, OFFER, READY, ACTIVE, REVOKE, REFRESH, PULSE };
 enum { WIRE_VERSION = 2 };
 typedef struct {
@@ -71,7 +71,7 @@ static inline unsigned parse(xpc_object_t msg) {
     case HELLO_AGENT:
     case PREPARE:
         count = 4;
-        if (number(msg, "mode") < OBSERVE || number(msg, "mode") > CALIBRATE)
+        if (number(msg, "mode") != OBSERVE && number(msg, "mode") != LISTEN)
             return 0;
         break;
     case OFFER:

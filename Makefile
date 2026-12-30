@@ -131,3 +131,14 @@ daily-check:
 	/usr/bin/python3 Scripts/package-local.py --fixture
 local-check: package-local
 	/usr/bin/python3 Scripts/live-check.py
+
+.PHONY: package-installer release-dry-run
+package-installer:
+	uv run --no-project --python 3.12 --with pyinstaller==6.19.0 python -B Scripts/package-installer.py
+release-dry-run:
+	/usr/bin/python3 -B Scripts/release.py --dry-run
+
+.PHONY: update-check
+update-check: | build
+	swiftc $(SWIFTFLAGS) Daily/Build.swift Daily/MacUpdate.swift Daily/UpdateFeed.swift Daily/Updates.swift Tests/Daily/UpdateTests.swift -o build/UpdateTests
+	build/UpdateTests

@@ -5,14 +5,13 @@
 #include <stdio.h>
 #include <assert.h>
 static Mapping writer, reader;
-static xpc_connection_t listener, client, wrong;
+static xpc_connection_t listener, client, wrong, platform;
 static unsigned sessions;
 static au_asid_t asid;
 static char requirement[256];
-static xpc_peer_requirement_t host;
-static bool rejected;
+static bool rejected, platformRejected;
 static void done(void) {
-    if (sessions == 40 && rejected) {
+    if (sessions == 40 && rejected && platformRejected) {
         puts("PASS anonymous XPC 40 fresh shared-memory round trips, UID/ASID, platform mismatch, wrong "
              "CDHash rejected");
         exit(0);
@@ -28,18 +27,13 @@ int main(int argc, char **argv) {
     auditinfo_addr_t info = {0};
     assert(!getaudit_addr(&info, sizeof info));
     asid = info.ai_asid;
-    snprintf(requirement, sizeof requirement,
-             "(anchor apple and identifier \"com.apple.audio.Core-Audio-Driver-Service.helper\") or (cdhash "
-             "H\"%s\")",
-             argv[1]);
-    host =
-        xpc_peer_requirement_create_platform_identity("com.apple.audio.Core-Audio-Driver-Service.helper", NULL);
-    assert(host);
+    snprintf(requirement, sizeof requirement, "cdhash H\"%s\"", argv[1]);
     dispatch_queue_t q = dispatch_get_main_queue();
     listener = xpc_connection_create(NULL, q);
     assert(listener);
     xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
       assert(xpc_get_type(peer) == XPC_TYPE_CONNECTION);
+      assert(xpc_connection_get_euid(peer) == getuid());
       xpc_connection_set_target_queue(peer, q);
       assert(!xpc_connection_set_peer_code_signing_requirement(peer, requirement));
       xpc_connection_set_event_handler(peer, ^(xpc_object_t event) {
@@ -47,7 +41,6 @@ int main(int argc, char **argv) {
             return;
         assert(xpc_connection_get_euid(peer) == getuid());
         assert(xpc_connection_get_asid(peer) == asid);
-        assert(!xpc_peer_requirement_match_received_message(host, event, NULL));
         if (parse(event) == PULSE) {
             xpc_object_t reply = xpc_dictionary_create_reply(event);
             assert(reply);
@@ -96,6 +89,22 @@ int main(int argc, char **argv) {
     xpc_connection_send_message_with_reply(wrong, probe, q, ^(xpc_object_t reply) {
       assert(reply == XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT);
       rejected = true;
+      done();
+    });
+    platform = xpc_connection_create_from_endpoint(endpoint);
+    xpc_connection_set_target_queue(platform, q);
+    assert(!xpc_connection_set_peer_platform_identity_requirement(
+        platform, "com.apple.audio.Core-Audio-Driver-Service.helper"));
+    xpc_connection_set_event_handler(platform, ^(xpc_object_t msg) {
+      if (msg == XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT) {
+          platformRejected = true;
+          done();
+      }
+    });
+    xpc_connection_activate(platform);
+    xpc_connection_send_message_with_reply(platform, probe, q, ^(xpc_object_t reply) {
+      assert(reply == XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT);
+      platformRejected = true;
       done();
     });
     xpc_release(probe);

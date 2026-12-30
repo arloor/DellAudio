@@ -1,8 +1,7 @@
 #include "Output.h"
-#include "Identity.h"
+#include "Enrollment.h"
 #include "Login.h"
 #include "Supervisor.h"
-#include "ParentRequirement.h"
 #include <dispatch/dispatch.h>
 #include <bsm/audit.h>
 #include <sys/stat.h>
@@ -24,7 +23,6 @@ static double since, deadline, idleSince;
 static uint64_t latest;
 static dispatch_source_t monitor;
 static AudioObjectPropertyListenerBlock changed;
-extern bool calibrate(Mapping *, AudioDeviceID);
 static bool current_user(void) {
     struct stat st;
     return (!supervisor || supervisor == getppid()) && getuid() == OWNER_UID &&
@@ -57,7 +55,7 @@ static void finish(int code, const char *reason) {
 }
 static bool route(bool zero) {
     AudioDeviceID t = 0, v = 0;
-    return current_user() && read_route(&t, &v, zero, approved && mode == LISTEN) && t == physical && v == virtualDevice;
+    return current_user() && read_route(&t, &v, zero) && t == physical && v == virtualDevice;
 }
 static void accept_control(void) {
     uint8_t bytes[16] = {0};
@@ -77,7 +75,7 @@ static void accept_control(void) {
                          atomic_load(&mapping.page->production.muted)) || !route(false))
         finish(32, "unverified-restore");
     // The first transfer always starts with a zero DSP gain. Only the
-    // verified, read-back level can start a previously enrolled session.
+    // verified, read-back level can open the gate.
     approved = true;
     output.restoreLimit = p.muted ? 0 : p.volume;
     output.restoreUntil = mach_absolute_time() + (uint64_t)(.16 / output.secondsPerTick);
@@ -112,7 +110,6 @@ static void monitor_route(void) {
     };
     UInt32 global = kAudioObjectPropertyScopeGlobal;
     watch(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, global);
-    watch(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultSystemOutputDevice, global);
     watch(kAudioObjectSystemObject, kAudioHardwarePropertyDevices, global);
     watch(physical, kAudioDevicePropertyDeviceIsAlive, global);
     watch(physical, kAudioDevicePropertyNominalSampleRate, global);
@@ -166,16 +163,9 @@ static void tick(void) {
         return;
     }
     activity(now);
-    if (!route(mode == PREVIEW) || (output.unit && !verify_output(&output)) ||
-        atomic_load(&output.bad) || (mode == PREVIEW && !output.unit))
+    if (!route(false) || (output.unit && !verify_output(&output)) || atomic_load(&output.bad))
         finish(13, "device-or-buffer");
-    if (mode == PREVIEW && now - since > .65) {
-        if (!atomic_load(&output.calls) || atomic_load(&output.validFrames) ||
-            atomic_load(&output.applied))
-            finish(14, "preview-gate");
-        finish(0, "preview-silent");
-    }
-    if (mode == LISTEN && !atomic_load(&mapping.page->running) &&
+    if (!atomic_load(&mapping.page->running) &&
         atomic_load(&mapping.page->production.finished) &&
         (atomic_load(&output.drained) || atomic_load(&mapping.page->production.muted) ||
          !atomic_load(&mapping.page->production.written))) {
@@ -183,7 +173,7 @@ static void tick(void) {
         atomic_store(&output.drained, false);
         send_owned(broker, packet(REFRESH, latest));
     }
-    if (mode == LISTEN && now - since > 10) {
+    if (now - since > 10) {
         printf("health calls=%llu rendered=%llu underruns=%llu resets=%llu invalid=%llu clipped=%llu "
                "q=%u ppm=%.2f gain=%.4f gapDiscarded=%llu lastGapCallback=%llu\n",
                atomic_load(&output.calls), atomic_load(&output.validFrames),
@@ -225,14 +215,10 @@ static void event(xpc_object_t msg) {
             finish(23, "invalid-activation");
         active = true;
         since = monotonic();
-        if (mode == CALIBRATE) {
-            bool ok = route(true) && calibrate(&mapping, virtualDevice);
-            finish(ok ? 0 : 24, ok ? "unity-confirmed" : "gain-unverified");
-        }
-        if (mode != OBSERVE && (!everReady || output.unit || atomic_load(&mapping.page->running))) {
+        if (mode == LISTEN && (!everReady || output.unit || atomic_load(&mapping.page->running))) {
             if (!route(!everReady) || !open_output(&output, &mapping, physical) || !route(!everReady))
                 finish(25, "output-binding");
-            atomic_store(&output.allowed, mode == LISTEN && approved);
+            atomic_store(&output.allowed, approved);
         }
         if (!everReady && mode == LISTEN)
             permitDeadline = monotonic() + 6;
@@ -275,24 +261,17 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1], "--hold")) {
         mode = OBSERVE;
         holding = true;
-    } else if (!strcmp(argv[1], "--preview"))
-        mode = PREVIEW;
-    else if (!strcmp(argv[1], "--managed"))
+    } else if (!strcmp(argv[1], "--managed"))
         mode = LISTEN;
-    else if (!strcmp(argv[1], "--calibrate-virtual"))
-        mode = CALIBRATE;
     else
         return 64;
     if (!current_user() || !da_my_login(OWNER_UID))
         return 65;
-    if (mode == LISTEN || mode == CALIBRATE) {
+    if (mode == LISTEN) {
         supervisor = getppid();
-        if (!da_parent_is_signed(supervisor, PARENT_REQUIREMENT) ||
-            (mode == LISTEN && !watch_controller()))
+        if (!da_parent_is_signed(supervisor, da_enrollment.peer) || !watch_controller())
             return 68;
-    }
-    if (mode != OBSERVE) {
-        if (!read_route(&physical, &virtualDevice, true, false))
+        if (!read_route(&physical, &virtualDevice, true))
             return 66;
         monitor_route();
     }

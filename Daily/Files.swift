@@ -1,6 +1,5 @@
 import Foundation
 import Darwin
-import CryptoKit
 
 enum Locations {
     static let home = FileManager.default.homeDirectoryForCurrentUser
@@ -9,16 +8,7 @@ enum Locations {
     static let root = home.appendingPathComponent("Library/Application Support/DellAudio")
     static let agents = home.appendingPathComponent("Library/LaunchAgents")
     static let agent = URL(fileURLWithPath: "/Library/PrivilegedHelperTools/com.arloor.dellaudio/Agent")
-    static let oldLabel = "com.arloor.dell-audio-restore"
-    static let helper = home.appendingPathComponent("Library/Application Support/DellAudioRestore/DellAudioRestore")
-    static let helperPlist = agents.appendingPathComponent(oldLabel + ".plist")
-    static let eq = "/Applications/eqMac.app/Contents/MacOS/eqMac"
     static let label = "com.arloor.dellaudio.daily"
-}
-
-func digest(_ file: URL) throws -> String {
-    let data = try Data(contentsOf: file, options: .mappedIfSafe)
-    return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 func privateRead(_ file: URL) throws -> Data {
@@ -106,39 +96,51 @@ struct LoginItem {
     }
 }
 
-struct LegacyPID: Codable, Equatable {
-    let pid: Int32
-    let birth: UInt64
-}
-
-struct Lease: Codable {
+struct Lease: Codable, Equatable {
     let build: String
-    var eq: LegacyPID?
-    var eqReturn: Level?
-    var quitEQ: Bool?
-    var returnOutput: Bool?
-    var returnAlerts: Bool?
-    var helper = false
-    var ownsLegacy = false
     var approved = false
-    var reverting = false
-    var session: UInt32 = 0
 }
 
 final class Ledger {
     let directory: URL
     private(set) var value: Lease
+    private(set) var automatic = true
+    private(set) var initialLevel = Level(scalar: 0.05, muted: false)
+    private var automaticFile: URL { directory.appendingPathComponent("takeover.json") }
     private var leaseFile: URL { directory.appendingPathComponent("lease.json") }
     init(directory: URL, build: String) throws {
         self.directory = directory
         self.value = Lease(build: build)
+        let initial = directory.appendingPathComponent("initial-level.json")
         var st = stat()
+        if lstat(initial.path, &st) == 0 {
+            let level = try? JSONDecoder().decode(Level.self, from: privateRead(initial))
+            if let level, level.valid, level.scalar <= 0.05 { initialLevel = level }
+            else { initialLevel = .safe }
+        } else if errno != ENOENT { initialLevel = .safe }
         if lstat(leaseFile.path, &st) == 0 {
             let data = try privateRead(leaseFile)
             let lease = try JSONDecoder().decode(Lease.self, from: data)
-            try ensure(lease.build == build && lease.eqReturn?.valid != false, "安装记录与当前版本不一致")
+            try ensure(lease.build == build, "安装记录与当前版本不一致")
             self.value = lease
-        } else if errno != ENOENT { throw DailyFailure.reason("无法读取接管记录") }
+        } else if errno != ENOENT { throw DailyFailure.reason("无法读取启用记录") }
+        if lstat(automaticFile.path, &st) == 0 {
+            automatic = (try? JSONDecoder().decode(Bool.self, from: privateRead(automaticFile))) ?? false
+        } else if errno != ENOENT { automatic = false }
+    }
+
+    // The installer verifies the original output after launching the app.
+    var installationComplete: Bool {
+        struct Transaction: Decodable { let build: String; let step: String }
+        let file = directory.appendingPathComponent("transaction.json")
+        guard let t = try? JSONDecoder().decode(Transaction.self, from: privateRead(file)) else { return false }
+        return t.build == value.build && t.step == "menu-ready"
+    }
+
+    // This preference can be changed before any level has been initialized.
+    func setAutomatic(_ enabled: Bool) throws {
+        try writePrivate(JSONEncoder().encode(enabled), to: automaticFile)
+        automatic = enabled
     }
     func update(_ modify: (inout Lease) -> Void) throws {
         var next = value
@@ -149,5 +151,3 @@ final class Ledger {
         value = next
     }
 }
-
-extension Lease: Equatable {}

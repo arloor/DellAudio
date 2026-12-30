@@ -10,13 +10,13 @@ import json
 os.umask(0o077)
 require(os.geteuid()!=0,'never run this test as root')
 package=current(testing=True)
-for action in ('install','remove','restart'):
+for action in ('install','remove','restart','retire'):
     text=admin.program(package,action)
     run('/bin/bash','-n',input=text,text=True)
     with tempfile.TemporaryDirectory(dir=BUILD/'tests') as temporary:
         run('/usr/bin/osacompile','-o',Path(temporary)/'staged.scpt','-',
             input=admin.prompt(text),text=True)
-    if action=='restart':
+    if action in ('restart','retire'):
         require('kill -TERM "$pid"' in text and 'killall' not in text,'restart must be exact')
 
 with tempfile.TemporaryDirectory(dir=BUILD/'tests') as temp:
@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(dir=BUILD/'tests') as temp:
     marker=temp/'loaded'
     for dest in (DRV.parent,PLIST.parent,HELP.parent):
         (temp/dest.relative_to('/')).mkdir(parents=True)
-    old=temp/'Library/Audio/Plug-Ins/HAL/eqMac.driver'
+    old=temp/'Library/Audio/Plug-Ins/HAL/Unrelated.driver'
     old.mkdir()
     (old/'keep').write_bytes(b'untouched')
     alternate=temp/'prior'
@@ -37,8 +37,11 @@ with tempfile.TemporaryDirectory(dir=BUILD/'tests') as temp:
         manifest['files'][key]=sha(dest)
     atomic(alternate/'manifest.json',manifest)
     def execute(action,good=True,fail=False,incoming=package,prior=None,after=None):
-        assert action in ('install','remove','replace')
+        assert action in ('install','remove','replace','retire')
         src=admin.program(incoming,action,prior)
+        if action=='retire':
+            assert src.count(admin.RESTART)==1
+            src=src.replace(admin.RESTART,'false\n' if fail else ':\n')
         if after:
             assert after+'\n' in src
             src=src.replace(after+'\n',after+'\nfalse\n')
@@ -57,7 +60,7 @@ with tempfile.TemporaryDirectory(dir=BUILD/'tests') as temp:
    esac
 }
 '''%(marker,('[[ "$(cat '+str(temp/(HELP/'receipt').relative_to('/'))+')" != '+
-             sha(incoming/'manifest.json')+' ]]') if fail else 'true',marker,marker)
+             sha(incoming/'manifest.json')+' ]]') if fail and action!='retire' else 'true',marker,marker)
         require('launchctl ' not in src and 'chown ' not in src and 'kill ' not in src and
                 '/Library' not in src.replace(str(temp)+'/Library','') and 'sudo ' not in src,
                 'real system operation in test')
@@ -104,10 +107,22 @@ with tempfile.TemporaryDirectory(dir=BUILD/'tests') as temp:
     alien.symlink_to(old)
     execute('remove',False)
     alien.unlink()
-    execute('remove')
+    alien.mkdir()
+    execute('retire',False)
+    alien.rmdir()
+    for step in ['    launchctl bootout "$service"',
+                 'if ! absent "$driver"; then mv "$driver" "$stage/DellAudio.driver"; fi',
+                 'if ! absent "$plist"; then mv "$plist" "$stage/broker.plist"; fi',
+                 'mv "$helper" "$stage/helper"']:
+        execute('retire',False,after=step)
+        intact(package)
+    execute('retire',False,fail=True)
+    intact(package)
+    print('PASS restored registration and all files after four removal failures and rejected audio restart')
+    execute('retire')
     require(empty(),'cleanup failed')
     execute('remove')
     execute('install')
     execute('remove')
     require(empty(),'repeat cleanup failed')
-print('PASS no-elevation staging: interrupted bootstrap, collisions, signed copy and modes, replacement, extra file, symlink, repeat removal, legacy untouched')
+print('PASS no-elevation staging: interrupted bootstrap, collisions, signed copy and modes, replacement, extra file, symlink, repeat removal, unrelated driver untouched')

@@ -1,31 +1,23 @@
 // No CoreAudio, no page mapping. Forward freshly constructed control packets only.
 #include "../Live/Wire.h"
-#include "Identity.h"
-#include "AgentRequirement.h"
+#include "../Live/Enrollment.h"
 #include "../Live/Login.h"
 #include <dispatch/dispatch.h>
 #include <sys/stat.h>
 #include <stdio.h>
 
 #define APPLE_HOST "com.apple.audio.Core-Audio-Driver-Service.helper"
-#define HOST_REQUIREMENT "(anchor apple and identifier \"" APPLE_HOST "\")"
 #include "Session.h"
-static xpc_peer_requirement_t hostRequirement;
 static unsigned clients;
 static uint32_t boundLogin;
-static bool handle(xpc_connection_t peer, xpc_object_t msg) {
-    if (xpc_get_type(msg) != XPC_TYPE_DICTIONARY)
+static bool handle(xpc_connection_t peer, xpc_object_t msg, bool isHost) {
+    if (xpc_get_type(msg) != XPC_TYPE_DICTIONARY ||
+        xpc_connection_get_euid(peer) != (isHost ? HOST_UID : OWNER_UID))
         return false;
-    bool isHost = xpc_connection_get_euid(peer) == HOST_UID;
-    if (isHost) {
-        if (!xpc_peer_requirement_match_received_message(hostRequirement, msg, NULL))
-            return false;
-    } else {
+    if (!isHost) {
         const uint32_t current = da_console_id(OWNER_UID);
         const au_asid_t audit = xpc_connection_get_asid(peer);
-        if (!current || audit <= 0 || xpc_connection_get_euid(peer) != OWNER_UID ||
-            (uint32_t)audit != current || (agent && boundLogin != current) ||
-            xpc_peer_requirement_match_received_message(hostRequirement, msg, NULL))
+        if (!current || audit <= 0 || (uint32_t)audit != current || (agent && boundLogin != current))
             return false;
         if (!agent)
             boundLogin = current;
@@ -33,12 +25,17 @@ static bool handle(xpc_connection_t peer, xpc_object_t msg) {
     return session_message(peer, msg, isHost);
 }
 static void accept_peer(xpc_connection_t peer) {
-    if (++clients > 16 || xpc_connection_set_peer_code_signing_requirement(
-                              peer, HOST_REQUIREMENT " or (" AGENT_REQUIREMENT ")")) {
-        clients--;
+    // Pin one role before activation. XPC checks its signature on every message;
+    // a different UID or a failure to install the requirement rejects the peer.
+    uid_t uid = xpc_connection_get_euid(peer);
+    bool isHost = uid == HOST_UID;
+    if (clients >= 16 || (!isHost && uid != OWNER_UID) ||
+        (isHost ? xpc_connection_set_peer_platform_identity_requirement(peer, APPLE_HOST)
+                : xpc_connection_set_peer_code_signing_requirement(peer, da_enrollment.peer))) {
         xpc_connection_cancel(peer);
         return;
     }
+    clients++;
     xpc_connection_set_target_queue(peer, dispatch_get_main_queue());
     xpc_retain(peer);
     __block bool greeted = false;
@@ -55,7 +52,7 @@ static void accept_peer(xpc_connection_t peer) {
           xpc_release(peer);
           return;
       }
-      if (!handle(peer, event)) {
+      if (!handle(peer, event, isHost)) {
           xpc_connection_cancel(peer);
           return;
       }
@@ -72,9 +69,6 @@ static void accept_peer(xpc_connection_t peer) {
 int main(void) {
     if (geteuid() != BROKER_UID || !geteuid())
         return 2;
-    hostRequirement = xpc_peer_requirement_create_platform_identity(APPLE_HOST, NULL);
-    if (!hostRequirement)
-        return 3;
     xpc_connection_t listener = xpc_connection_create_mach_service(
         SERVICE_NAME, dispatch_get_main_queue(), XPC_CONNECTION_MACH_SERVICE_LISTENER);
     if (!listener)

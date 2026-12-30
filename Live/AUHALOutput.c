@@ -1,5 +1,5 @@
 #include "Output.h"
-#include "Binding.h"
+#include "Enrollment.h"
 #include <CoreAudio/CoreAudio.h>
 #include <math.h>
 #include <stdio.h>
@@ -37,8 +37,16 @@ static bool format_ok(AudioDeviceID id, UInt32 transport) {
            fmt.mFormatID == kAudioFormatLinearPCM && fmt.mChannelsPerFrame == 2 &&
            fmt.mSampleRate == DA_RATE;
 }
+static CFStringRef bound_uid(void) {
+    static dispatch_once_t once;
+    static CFStringRef value;
+    dispatch_once(&once, ^{
+        value = CFStringCreateWithCString(NULL, da_enrollment.display, kCFStringEncodingUTF8);
+    });
+    return value;
+}
 bool target_ok(AudioDeviceID id) {
-    return uid_ok(id, CFSTR(BOUND_UID)) && format_ok(id, kAudioDeviceTransportTypeDisplayPort);
+    return bound_uid() && uid_ok(id, bound_uid()) && format_ok(id, kAudioDeviceTransportTypeDisplayPort);
 }
 bool read_controls(AudioDeviceID id, float *volume, uint32_t *muted) {
     return uid_ok(id, CFSTR(VIRTUAL_UID)) &&
@@ -52,16 +60,15 @@ bool virtual_ok(AudioDeviceID id, bool zero) {
     return read_controls(id, &volume, &muted) && format_ok(id, kAudioDeviceTransportTypeVirtual) &&
            (!zero || (muted && volume == 0));
 }
-bool read_route(AudioDeviceID *target, AudioDeviceID *virt, bool zero, bool allowDirect) {
-    AudioDeviceID alerts = 0;
+bool read_route(AudioDeviceID *target, AudioDeviceID *virt, bool zero) {
     AudioObjectPropertyAddress addr = {kAudioHardwarePropertyTranslateUIDToDevice, GLOBAL, 0};
-    CFStringRef uid = CFSTR(BOUND_UID);
+    CFStringRef uid = bound_uid();
+    if (!uid || !CFStringGetLength(uid))
+        return false;
     UInt32 size = sizeof *target;
     return !AudioObjectGetPropertyData(SYS, &addr, sizeof uid, &uid, &size, target) &&
            size == sizeof *target &&
            PROP(SYS, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL, *virt) &&
-           PROP(SYS, kAudioHardwarePropertyDefaultSystemOutputDevice, GLOBAL, alerts) &&
-           (alerts == *virt || (!zero && allowDirect && alerts == *target)) &&
            *target != *virt && target_ok(*target) && virtual_ok(*virt, zero);
 }
 
@@ -90,7 +97,7 @@ bool verify_output(Output *o) {
     } while (0)
 bool open_output(Output *o, Mapping *m, AudioDeviceID id) {
     AudioDeviceID target, virt;
-    if (!read_route(&target, &virt, false, atomic_load(&o->authorizedRestore)) || target != id || o->page || !m->page)
+    if (!read_route(&target, &virt, false) || target != id || o->page || !m->page)
         return false;
     if (o->unit && (o->id != id || !verify_output(o)))
         return false;
@@ -153,7 +160,7 @@ bool open_output(Output *o, Mapping *m, AudioDeviceID id) {
         usleep(1000);
     if (before == atomic_load(&o->calls) || atomic_load(&o->bad))
         goto fail;
-    if (!verify_output(o) || !read_route(&target, &virt, false, atomic_load(&o->authorizedRestore)) || target != id)
+    if (!verify_output(o) || !read_route(&target, &virt, false) || target != id)
         goto fail;
     return true;
 fail:
