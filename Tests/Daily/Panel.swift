@@ -41,6 +41,8 @@ private final class Backdrop: NSView {
                 m.detail = description
                 m.active = stage == .live || stage == .muted || stage == .zero
                 m.startup = true
+                m.eqPaused = m.active
+                m.bypass = stage == .muted
                 m.original = 51
                 m.owns = ![.available,.off].contains(stage)
                 m.first = stage == .available || stage == .ready
@@ -77,6 +79,22 @@ private final class Backdrop: NSView {
         let expected = ["pause", "toggleMute", "rollback", "pause", "audition", "pause", "toggleMute", "confirm firstUse",
                         "resume", "resume", "resume", "rollback", "pause", "toggleMute"]
         if inputs != expected { print(inputs); exit(1) }
+        var independent = MenuState()
+        independent.stage = .live
+        independent.active = true
+        independent.eqAvailable = false
+        independent.independent = true
+        independent.owns = true
+        panel.model = independent
+        let controls = view.subviews.compactMap { $0 as? NSSwitch }
+        precondition(controls.count == 2)
+        let alerts = controls[1]
+        alerts.state = .on
+        _ = alerts.sendAction(alerts.action, to: alerts.target)
+        precondition(inputs.last == "confirm bypass(true)" && alerts.state == .off)
+        let direct = view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "恢复戴尔直出…" }!
+        _ = direct.sendAction(direct.action, to: direct.target)
+        precondition(inputs.last == "confirm directReturn")
         precondition(!window.isVisible)
         print("PASS 24 native panels • light and dark • control state, button routing and containment • no visible windows")
     }

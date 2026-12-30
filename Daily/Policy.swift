@@ -22,7 +22,10 @@ struct Scene: Equatable {
     var alerts: Destination
     var controls: Level?
 
-    var routed: Bool { output == .virtual && alerts == .virtual }
+    // A physical alert route is accepted only for this controller's own,
+    // verified handoff. Initial binding and calibration remain virtual-only.
+    var direct = false
+    var routed: Bool { output == .virtual && (alerts == .virtual || (direct && alerts == .display)) }
     var available: Bool {
         guard let link, login != 0, login == link.session, targetPresent, link.frames > 0,
               link.physical != 0, link.virtual != 0, link.physical != link.virtual else { return false }
@@ -98,7 +101,7 @@ struct DailyPolicy {
 
     func accepts(_ link: Link, token: UInt64, scene: Scene) -> Bool {
         wanted && !blocked && generation == token && inFlight == link && scene.available &&
-        scene.link == link && scene.routed
+        scene.link == link && scene.routed && scene.alerts == .virtual
     }
 
     mutating func established(_ link: Link, token: UInt64, scene: Scene, now: Double) -> Bool {

@@ -66,7 +66,7 @@ final class Hardware {
         if object == systemID {
             precondition(scope == global && inventory().unique(uid)?.id == bits)
             precondition([eq, virtualUID, dell].contains(uid))
-            if uid == virtualUID { precondition(v == .safe) }
+            if uid == virtualUID && key == defaultKey { precondition(v == .safe) }
             if key == defaultKey { dOut = uid }
             else if key == systemKey { sOut = uid }
             else { preconditionFailure("unexpected system write") }
@@ -87,12 +87,21 @@ final class Hardware {
     func updateListeners(_ snap: Inventory, targetUID: String) throws { precondition(targetUID == dell) }
 }
 final class Legacy {
+    var canReturn = true
     var ledger: Ledger
+    func quitPaused() throws { try ledger.update { $0.eq = nil } }
     init(_ ledger: Ledger) { self.ledger = ledger }
     func claim(session: UInt32) throws {
         try ledger.update { $0.ownsLegacy = true; $0.session = session; $0.helper = true }
     }
-    func resumeEQ(openIfMissing: Bool) throws {}
+    var reclaim: Hardware?
+    func resumeEQ(openIfMissing: Bool) throws {
+        if openIfMissing, let h = reclaim {
+            h.dOut = eq
+            h.sOut = eq
+            reclaim = nil
+        }
+    }
     func resumeHelper() throws { try ledger.update { $0.ownsLegacy = false; $0.helper = false } }
     func resumePaused() throws {}
 }

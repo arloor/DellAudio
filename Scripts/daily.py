@@ -69,6 +69,9 @@ def original_ok():
         topology(s)
         previous=device(base,base['dOut'])
         active=device(s,s['dOut'])
+        if previous['uid']==target(base)['uid']:
+            return s['dOut']==base['dOut'] and s['sOut']==base['sOut'] and all(
+                previous.get(k)==active.get(k) for k in ('scalar','muted'))
         return s['dOut']==base['dOut'] and s['sOut']==base['sOut'] and previous['muted']==active['muted'] \
             and abs(previous['scalar']-active['scalar'])<.002
     except (RuntimeError, KeyError):
@@ -157,7 +160,7 @@ def checked_release(p):
     checks=json.loads((p/'checks.json').read_bytes())
     require(checks['result']=='PASS' and checks['manifest']==sha(p/'manifest.json'),
             'run make local-check for this package first')
-    require(m['sources']==source_hashes() and m['eqPin']==codehash(EQ),'inputs changed since build')
+    require(m['sources']==source_hashes() and m['eqPin']==(codehash(EQ) if EQ.is_file() else None),'inputs changed since build')
     return m
 
 def legacy_level(s):
@@ -168,13 +171,18 @@ def baseline_record(s):
     uid=target(s)['uid']
     b=[d for d in s['devices'] if d.get('transport')==BUILTIN and d['streams']]
     require(len(b)==1 and b[0]['muted'] and b[0]['scalar']==0,'unexpected builtin')
-    eq=device(s,s['dOut'])
-    require(eq['name']==EQ_OUTPUT and eq['uid']=='EQMOutputCapture' and s['sOut']==uid and
-            0<=eq['scalar']<=1 and type(eq['muted'])==bool,'unexpected legacy baseline')
+    old=device(s,s['dOut'])
     digests=s['legacyFiles']
-    return dict(build=manifest['build'],user=os.getuid(),targetUID=uid,eqUID=eq['uid'],
-                builtinUID=b[0]['uid'],eqLevel=legacy_level(s),eqSHA=digests[str(EQ)],
-                helperSHA=digests[str(ROLD)],plistSHA=digests[str(RESTORE)],receipt=sha(package/'manifest.json'))
+    level=dict(scalar=0,muted=True)
+    require(s['sOut']==uid,'expected display for alerts')
+    if old['uid']!=uid:
+        require(old['name']==EQ_OUTPUT and old['uid']=='EQMOutputCapture' and str(EQ) in digests and
+                0<=old['scalar']<=1 and type(old['muted'])==bool,'unexpected legacy baseline')
+        level=legacy_level(s)
+    return dict(build=manifest['build'],user=os.getuid(),targetUID=uid,eqUID='EQMOutputCapture',
+                builtinUID=b[0]['uid'],eqLevel=level,eqSHA=digests.get(str(EQ)),
+                helperSHA=digests.get(str(ROLD)),plistSHA=digests.get(str(RESTORE)),
+                directBaseline=old['uid']==uid,receipt=sha(package/'manifest.json'))
 
 def login_item():
     return dict(Label=DAILY,ProgramArguments=[str(EXECUTABLE),'--login'],RunAtLoad=True,
@@ -182,8 +190,8 @@ def login_item():
                 LimitLoadToSessionType='Aqua',ProcessType='Interactive',Umask=0o077)
 
 def assess():
-    safe_dir(APP.parent)
-    safe_dir(LOGIN.parent)
+    if APP.parent.exists(): safe_dir(APP.parent)
+    if LOGIN.parent.exists(): safe_dir(LOGIN.parent)
     safe_dir(STATE.parent)
     require(not any(os.path.lexists(p) for p in (APP,LOGIN,STATE)) and not loaded(DAILY)
             and not processes(EXECUTABLE),'daily installation collision')
@@ -266,13 +274,16 @@ def remove_system():
             'unrecognized system components')
     refresh(False)
 
-def change_over():
-    # Keep eqMac selected through B0 and the first GUI launch.
+def change_over(prior=None):
+    # Keep the original output selected through B0 and the first GUI launch.
     owned_menu=False
     try:
         require(original_ok() and not processes(AGENT) and not loaded(LA),'original route unavailable')
         save(step='install-started')
-        admin.authorize(package,'install')
+        if prior is None:
+            admin.authorize(package,'install')
+        else:
+            admin.authorize(package,'replace',prior)
         installed()
         save(active=True,step='new-system-components')
         refresh(True)
@@ -290,16 +301,19 @@ def change_over():
         require(original_ok() and not processes(AGENT) and not (STATE/'lease.json').exists(),
                 'unexpected takeover during onboarding')
         save(active=True,step='menu-ready')
-        log('PASS B0 and menu ready. eqMac remains selected. First silent check is available from the menu.')
+        log('PASS B0 and menu ready. The original output remains selected. First silent check is available from the menu.')
     except BaseException:
         save(step='recovering')
         if (STATE/'lease.json').exists():
             raise RuntimeError('A manual handoff has begun. Use the menu to return to eqMac before retrying.')
         if owned_menu:
             remove_user_items()
+        if prior is not None:
+            # The caller owns the previous files and registration.
+            raise
         remove_system()
         save(active=False,step='restored')
-        log('PASS removal verified, eqMac routes and level restored')
+        log('PASS removal verified, original routes and level restored')
         raise
 
 def archive_state():
@@ -310,14 +324,20 @@ def archive_state():
 
 def install():
     base=assess()
+    for parent in (APP.parent,LOGIN.parent):
+        parent.mkdir(mode=0o700,exist_ok=True)
+        safe_dir(parent)
+    begin_install(base)
+
+def begin_install(base,prior=None):
     STATE.mkdir(mode=0o700)
     safe_dir(STATE)
     atomic(BASE,base)
     # Save the expected receipt before making any privileged change.
     atomic(STATE/'installation.json',baseline_record(base))
-    save(active=False,observed=False,step='eqMac',build=manifest['build'])
+    save(active=False,observed=False,step='original',build=manifest['build'])
     try:
-        change_over()
+        change_over(prior)
     except BaseException:
         if journal.get('step')=='restored':
             archive_state()
@@ -326,26 +346,31 @@ def install():
 def uninstall():
     safe_dir(STATE)
     require(not processes(EXECUTABLE) and not processes(AGENT),
-            '请先在菜单栏选择「切回 eqMac 并退出」')
+            '请先在菜单栏交还输出并退出 DellAudio')
     if (STATE/'lease.json').exists():
         lease=json.loads(private_file(STATE/'lease.json'))
         require(lease.get('build')==manifest['build'] and
                 not any(lease.get(x) for x in ('eq','helper','ownsLegacy','reverting')),
-                '旧程序尚未恢复，请从菜单切回 eqMac')
-    require(loaded(LEGACY) and not loaded(LA),'legacy service state not confirmed')
+                '尚未交还输出，请先从菜单切回原设备')
+    require(not loaded(LA),'legacy renderer still running')
     safe=snapshot(package)
     topology(safe)
-    require(safe['dOut']==baseline()['dOut'] and safe['sOut']==baseline()['sOut'] and
-            safe['legacyFiles']==baseline()['legacyFiles'] and
-            len(safe['eqMac'])==1 and 'T' not in safe['eqMac'][0]['state'],
-            'original output and live eqMac required')
+    environment(safe)
+    # An optional legacy app may have been removed after installation. Never
+    # restart a changed app while removing this driver's verified files.
+    old=baseline()
+    if safe['dOut']!=target(safe)['uid']:
+        require(safe['legacyFiles'].get(str(EQ))==old['legacyFiles'].get(str(EQ)),
+                'eqMac identity changed')
+    if old.get('restoreLoaded') and str(RESTORE) in safe['legacyFiles']:
+        require(safe['restoreLoaded'],'restore service not yet resumed')
     # Keep any legitimate volume changes the user made after switching back.
     atomic(STATE/('before-uninstall-'+now()+'.json'),safe)
     atomic(BASE,safe)
     remove_system()
     remove_user_items()
     save(active=False,step='removed')
-    log('PASS daily service and menu removed, original audio and legacy verified')
+    log('PASS daily service and menu removed, original output verified')
     archive_state()
 
 def main(args):

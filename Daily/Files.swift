@@ -115,6 +115,7 @@ struct Lease: Codable {
     let build: String
     var eq: LegacyPID?
     var eqReturn: Level?
+    var quitEQ: Bool?
     var returnOutput: Bool?
     var returnAlerts: Bool?
     var helper = false

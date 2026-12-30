@@ -47,7 +47,14 @@ else:
     initial=PRIVATE/'initial.json'
     if not initial.exists():
         s=snapshot(package)
-        environment(s)
+        # A checkout may prepare a candidate while a verified previous
+        # installation is playing. Only record identities, never change routes.
+        if s['dOut']==VUID:
+            state=json.loads((STATE/'installation.json').read_bytes())
+            require(state['user']==os.getuid()==s['console'] and target(s)['uid']==state['targetUID']
+                    and (HELP/'receipt').read_text()==state['receipt'],'unrecognized active installation')
+        else:
+            environment(s)
         atomic(initial,s)
     t=target(json.loads(initial.read_text()))
 (headers/'Binding.h').write_text('#define BOUND_UID '+json.dumps(t['uid'])+'\n')
@@ -79,9 +86,9 @@ run(headers/'Icon',headers/'DellAudio.iconset')
 run('/usr/bin/iconutil','-c','icns',headers/'DellAudio.iconset','-o',resources/'DellAudio.icns')
 run(*cc,'-c','Daily/Bridge.c','-o',headers/'bridge.o')
 run(*cc,'-c','Live/Login.c','-o',headers/'login.o')
-eqPin='0'*40 if fixture else codehash(EQ)
+eqPin=None if fixture or not EQ.is_file() else codehash(EQ)
 config='enum Build {\n    static let owner: UInt32 = '+str(os.getuid())+'\n'
-for key,value in [('targetUID',t['uid']),('eqPin',eqPin),('id',build)]:
+for key,value in [('targetUID',t['uid']),('eqPin',eqPin or NO_EQ_PIN),('id',build)]:
     require(re.fullmatch(r'[A-Za-z0-9.\-]+',value),'invalid build parameter')
     config+='    static let '+key+' = '+json.dumps(value)+'\n'
 (headers/'DailyBuild.swift').write_text(config+'}\n')

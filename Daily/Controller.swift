@@ -32,6 +32,10 @@ final class Controller {
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private var enrolled: Bool { ledger.value.approved && validStore }
     private var validStore: Bool
+    private var independent: Bool {
+        !legacy.canReturn || ledger.value.quitEQ == true ||
+        (plane.base.directBaseline == true && ledger.value.eqReturn == nil)
+    }
 
     init(queue: DispatchQueue, lock: SessionLock, plane: ControlPlane, renderer: Renderer,
          legacy: Legacy, ledger: Ledger, loginItem: LoginItem) {
@@ -44,7 +48,7 @@ final class Controller {
         self.loginItem = loginItem
         storage = StateStore(directory: ledger.directory)
         let record = storage.load()
-        let valid = record?.targetUID == plane.base.targetUID && record?.strict == true &&
+        let valid = record?.targetUID == plane.base.targetUID &&
                     record?.valid == true && ledger.value.approved
         validStore = valid
         saved = valid ? record! : Saved(schemaVersion: 1, targetUID: plane.base.targetUID,
@@ -78,6 +82,10 @@ final class Controller {
         snapshot.level = saved.level
         snapshot.active = policy.bound != nil && renderer.isRunning
         snapshot.first = !enrolled
+        snapshot.bypass = !saved.strict
+        snapshot.eqAvailable = legacy.canReturn
+        snapshot.eqPaused = ledger.value.eq != nil
+        snapshot.independent = independent
         snapshot.owns = ledger.value.ownsLegacy || ledger.value.helper || ledger.value.eq != nil
         snapshot.recover = ledger.value.reverting
         let back = ledger.value.eqReturn ?? plane.base.eqLevel
@@ -91,7 +99,14 @@ final class Controller {
 
     private func live() {
         let state: Stage = saved.level.muted ? .muted : (saved.level.scalar == 0 ? .zero : .live)
-        publish(state, "媒体与提示音 · 48 kHz · 立体声")
+        let info = saved.strict ? "媒体与提示音 · 48 kHz · 立体声" :
+            (saved.level.quiet ? "系统提示音已随媒体静音" : "系统提示音直达戴尔 · 独立音量")
+        publish(state, info)
+    }
+
+    private func syncNotifications(_ link: Link) throws {
+        try plane.notifications(direct: !saved.strict, link: link, level: saved.level)
+        saved.lastAlert = plane.directSession == nil ? .virtual : .physical(plane.base.targetUID)
     }
 
     private func save(immediate: Bool) throws {
@@ -124,9 +139,11 @@ final class Controller {
     }
 
     private func stopOutput(silence: Bool = true) {
-        renderer.stop()
         if silence && ledger.value.ownsLegacy && plane.hal.login() != 0 &&
            plane.hal.inventory().dOut == virtualUID { try? plane.silence() }
+        do { try plane.retractNotifications() }
+        catch { snapshot.lastIssue = error.localizedDescription }
+        renderer.stop()
     }
 
     private func lockDown(_ problem: String) {
@@ -136,6 +153,7 @@ final class Controller {
         policy.request(false)
         saved.resumeIntent = false
         stopOutput()
+        if problem.contains("提示音未受控") { saved.strict = true }
         snapshot.lastIssue = problem
         if validStore { try? save(immediate: true) }
         publish(.error, problem)
@@ -236,7 +254,7 @@ final class Controller {
             return
         }
         let snap = h.inventory()
-        let scene = snap.scene(plane.base, login: login)
+        let scene = plane.scene(snap, login: login)
         do {
             try h.updateListeners(snap, targetUID: plane.base.targetUID)
             issueCount = 0
@@ -250,12 +268,30 @@ final class Controller {
             return
         }
 
+        // A deliberate sOut change wins. In particular a manual switch
+        // back to virtual must not be immediately undone by the next event.
+        if let bound = policy.bound, scene.link == bound, scene.output == .virtual {
+            if plane.directSession != nil && scene.alerts == .virtual {
+                saved.strict = true
+                saved.lastAlert = .virtual
+                do { try plane.retractNotifications(); try save(immediate: true); live() }
+                catch { lockDown(error.localizedDescription); return }
+            } else if !scene.routed && scene.alerts != .unknown && scene.alerts != .quietBuiltin {
+                saved.strict = true
+                lockDown("提示音未受控，已保留手动选择。请检查后恢复")
+                return
+            }
+        }
         switch policy.observe(scene, at: now) {
         case .keep:
             if let link = policy.bound, link == scene.link, scene.routed, renderer.isRunning,
                let controls = scene.controls, controls != saved.level {
                 saved.level = controls
-                do { try save(immediate: controls.quiet); live() }
+                do {
+                    try syncNotifications(link)
+                    try save(immediate: controls.quiet)
+                    live()
+                }
                 catch { lockDown(error.localizedDescription) }
             }
         case .close:
@@ -309,7 +345,12 @@ final class Controller {
                 guard before.dOut == plane.base.eqUID, let level = before.unique(plane.base.eqUID)?.level else {
                     throw DailyFailure.reason("无法记录 eqMac 的音量")
                 }
-                try ledger.update { $0.eqReturn = level }
+                try ledger.update { $0.eqReturn = level; $0.quitEQ = false }
+            }
+            if !ledger.value.ownsLegacy {
+                let alerts = plane.hal.inventory().sOut
+                saved.previousAlert = alerts == virtualUID ? .virtual :
+                    (alerts == plane.base.targetUID ? .physical(alerts) : .other(alerts))
             }
             try legacy.claim(session: link.session)
             try plane.take(expected, link: link)
@@ -355,6 +396,7 @@ final class Controller {
                        "连接完成前设备已变化")
             saved.level = goal
             saved.resumeIntent = true
+            try syncNotifications(link)
             try save(immediate: true)
             try ledger.update { $0.approved = true; $0.reverting = false }
             validStore = true
@@ -365,7 +407,10 @@ final class Controller {
             let conflict = applying && failure.routed && failure.link == link && failure.controls != goal
             stopOutput()
             snapshot.lastIssue = error.localizedDescription
-            if conflict {
+            if error.localizedDescription.contains("提示音未受控") {
+                saved.strict = true
+                lockDown(error.localizedDescription)
+            } else if conflict {
                 if !first, let new = failure.controls, new.quiet || new.scalar < goal.scalar {
                     saved.level.scalar = min(new.scalar,goal.scalar)
                     saved.level.muted = goal.muted || new.muted
@@ -391,9 +436,46 @@ final class Controller {
                 if policy.wanted || checked != nil { evaluate() }
                 publish()
                 return
+            case .bypass(let enabled):
+                if !enabled && enrolled {
+                    saved.strict = true
+                    try plane.retractNotifications()
+                    saved.lastAlert = .virtual
+                    try save(immediate: true)
+                    if policy.bound != nil && renderer.isRunning { live() } else { publish() }
+                    return
+                }
+                guard let link = policy.bound, renderer.isRunning, enrolled else { return }
+                let scene = plane.current()
+                guard scene.routed, scene.link == link, let level = scene.controls else {
+                    evaluate()
+                    return
+                }
+                saved.level = level
+                saved.strict = !enabled
+                try syncNotifications(link)
+                try save(immediate: true)
+                live()
+            case .quitEQ:
+                guard ledger.value.eq != nil && policy.bound != nil && renderer.isRunning else { return }
+                try pause()
+                try plane.prepareLegacy()
+                try legacy.quitPaused()
+                try ledger.update { $0.quitEQ = true }
+                publish(.held, "eqMac 已退出。确认音箱音量后恢复 DellAudio")
+            case .directReturn:
+                try ensure(!legacy.canReturn && plane.hal.login() != 0, "请重新检查当前输出")
+                try pause()
+                try legacy.resumePaused()
+                try plane.restoreDisplay()
+                try legacy.resumeHelper()
+                try ledger.update { $0.reverting = false; $0.returnOutput = nil; $0.returnAlerts = nil }
+                plane.hal.reset()
+                snapshot.lastIssue = ""
+                publish(.other, "已交还输出，戴尔直出不受软件音量控制")
             case .startup(let enabled):
                 if !enabled && (snapshot.owns || snapshot.recover || policy.wanted) {
-                    try rollback()
+                    if !independent { try rollback() } else { try pause() }
                 }
                 try loginItem.set(enabled)
                 snapshot.startup = enabled
@@ -437,6 +519,7 @@ final class Controller {
                 }
                 try plane.apply(next, to: link, replacing: prior)
                 saved.level = next
+                try syncNotifications(link)
                 try save(immediate: next.quiet)
                 live()
             case .pause:
@@ -445,7 +528,10 @@ final class Controller {
                 try rollback()
             case .exit:
                 if ledger.value.ownsLegacy || ledger.value.helper || ledger.value.eq != nil ||
-                   ledger.value.reverting || policy.wanted { try rollback() }
+                   ledger.value.reverting || policy.wanted {
+                    if !independent { try rollback() }
+                    else { try pause(); try legacy.resumePaused() }
+                }
                 closing = true
                 plane.hal.reset()
                 finished?()
@@ -456,6 +542,7 @@ final class Controller {
                 snapshot.lastIssue = error.localizedDescription
                 publish(snapshot.active ? snapshot.stage : .error, error.localizedDescription)
             default:
+                if case .bypass = input { saved.strict = true }
                 lockDown(error.localizedDescription)
             }
         }
@@ -474,16 +561,21 @@ final class Controller {
         stopOutput()
         if enrolled { try save(immediate: true) }
         if ledger.value.ownsLegacy && plane.hal.inventory().dOut == virtualUID { try plane.silence() }
+        try plane.retractNotifications()
         publish(.held, "转发已停止，保留音量和静音设置")
     }
 
     private func rollback() throws {
         try ensure(plane.hal.login() != 0, "请回到原登录用户后再切换")
+        try ensure(legacy.canReturn, "请先确认恢复戴尔直出，或手动选择其他输出")
         let original = plane.hal.inventory()
+        // pause() retracts our own bypass before eqMac can reclaim both
+        // defaults. Preserve ownership through that intermediate route.
+        let direct = plane.directSession == plane.hal.login() && original.sOut == plane.base.targetUID
         try ledger.update {
             if !$0.reverting {
                 $0.returnOutput = original.dOut == virtualUID
-                $0.returnAlerts = original.sOut == virtualUID
+                $0.returnAlerts = original.sOut == virtualUID || direct
             }
             $0.reverting = true
         }
@@ -518,7 +610,7 @@ final class Controller {
         if start.dOut == virtualUID {
             try ensure(final.dOut == plane.base.eqUID, "eqMac 未接回输出")
         }
-        try ledger.update { $0.reverting = false; $0.returnOutput = nil; $0.returnAlerts = nil }
+        try ledger.update { $0.reverting = false; $0.returnOutput = nil; $0.returnAlerts = nil; $0.quitEQ = false }
         snapshot.lastIssue = ""
         plane.hal.reset()
         publish(final.dOut == plane.base.eqUID ? .off : .other,

@@ -52,7 +52,7 @@ bool virtual_ok(AudioDeviceID id, bool zero) {
     return read_controls(id, &volume, &muted) && format_ok(id, kAudioDeviceTransportTypeVirtual) &&
            (!zero || (muted && volume == 0));
 }
-bool read_route(AudioDeviceID *target, AudioDeviceID *virt, bool zero) {
+bool read_route(AudioDeviceID *target, AudioDeviceID *virt, bool zero, bool allowDirect) {
     AudioDeviceID alerts = 0;
     AudioObjectPropertyAddress addr = {kAudioHardwarePropertyTranslateUIDToDevice, GLOBAL, 0};
     CFStringRef uid = CFSTR(BOUND_UID);
@@ -61,7 +61,8 @@ bool read_route(AudioDeviceID *target, AudioDeviceID *virt, bool zero) {
            size == sizeof *target &&
            PROP(SYS, kAudioHardwarePropertyDefaultOutputDevice, GLOBAL, *virt) &&
            PROP(SYS, kAudioHardwarePropertyDefaultSystemOutputDevice, GLOBAL, alerts) &&
-           alerts == *virt && *target != *virt && target_ok(*target) && virtual_ok(*virt, zero);
+           (alerts == *virt || (!zero && allowDirect && alerts == *target)) &&
+           *target != *virt && target_ok(*target) && virtual_ok(*virt, zero);
 }
 
 static void device_changed(void *context, AudioUnit unit, AudioUnitPropertyID property,
@@ -89,7 +90,7 @@ bool verify_output(Output *o) {
     } while (0)
 bool open_output(Output *o, Mapping *m, AudioDeviceID id) {
     AudioDeviceID target, virt;
-    if (!read_route(&target, &virt, false) || target != id || o->page || !m->page)
+    if (!read_route(&target, &virt, false, atomic_load(&o->authorizedRestore)) || target != id || o->page || !m->page)
         return false;
     if (o->unit && (o->id != id || !verify_output(o)))
         return false;
@@ -152,7 +153,7 @@ bool open_output(Output *o, Mapping *m, AudioDeviceID id) {
         usleep(1000);
     if (before == atomic_load(&o->calls) || atomic_load(&o->bad))
         goto fail;
-    if (!verify_output(o) || !read_route(&target, &virt, false) || target != id)
+    if (!verify_output(o) || !read_route(&target, &virt, false, atomic_load(&o->authorizedRestore)) || target != id)
         goto fail;
     return true;
 fail:

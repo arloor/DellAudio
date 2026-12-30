@@ -81,10 +81,12 @@ func select(_ key: UInt32, _ uid: String, from expected: String) throws {
         try check(bound.count == 1, "binding")
         let uid = bound[0].uid
         let old = base.devices.filter { $0.uid == base.dOut && $0.name == "DELL U2725QE (eqMac)" }
-        try check(old.count == 1 && base.sOut == uid && old[0].muted != nil && old[0].scalar != nil, "unexpected baseline")
+        let fromEQ = base.dOut == "EQMOutputCapture" && old.count == 1 &&
+                     old[0].muted != nil && old[0].scalar != nil
+        try check(base.sOut == uid && (fromEQ || base.dOut == uid), "unexpected baseline")
         switch args[1] {
         case "quit-stale-eq":
-            try check(args.count==4 && snap.dOut==uid && snap.sOut==uid &&
+            try check(fromEQ && args.count==4 && snap.dOut==uid && snap.sOut==uid &&
                       snap.microphone==base.microphone && !snap.devices.contains { $0.uid==base.dOut },
                       "must be the recorded physical fallback with eqMac output missing")
             try check(try device(uid).eligible,"display changed")
@@ -101,6 +103,7 @@ func select(_ key: UInt32, _ uid: String, from expected: String) throws {
             _ = try virtual()
             try setControls(virtualUID,0,true)
         case "restore":
+            try check(fromEQ, "standalone return requires explicit display confirmation")
             if snap.dOut == virtualUID {
                 try setControls(virtualUID,0,true)
                 try check(try device(uid).eligible, "display unavailable, stay silent")

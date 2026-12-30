@@ -25,6 +25,10 @@ struct MenuState: Equatable {
     var active = false
     var canResume = false
     var unavailable = false
+    var bypass = false
+    var eqAvailable = true
+    var eqPaused = false
+    var independent = false
     var original = 0
     var originalMuted = false
     var stats = RenderStats()
@@ -38,7 +42,7 @@ struct MenuState: Equatable {
     }
     var primary: String {
         if unavailable { return "组件未就绪" }
-        if recover && stage != .working { return "重试切回 eqMac" }
+        if recover && stage != .working { return eqAvailable ? "重试切回 eqMac" : "重试恢复直出…" }
         switch stage {
         case .working: return "正在安全连接…"
         case .ready: return "以 5% 音量启用"
@@ -51,7 +55,7 @@ struct MenuState: Equatable {
         }
     }
     var tooltip: String {
-        "DellAudio · " + stage.rawValue + (active ? " · \(percentage)" : "")
+        "DellAudio · " + (stage == .off && (!eqAvailable || independent) ? "未接管" : stage.rawValue) + (active ? " · \(percentage)" : "")
     }
 }
 enum UserAction {
@@ -63,6 +67,9 @@ enum UserAction {
     case level(Float)
     case rollback
     case startup(Bool)
+    case bypass(Bool)
+    case quitEQ
+    case directReturn
     case refresh
     case exit
 }

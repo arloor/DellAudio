@@ -9,6 +9,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'Scripts'))
 from local_common import *
 import daily as d
 import admin
+import upgrade as u
 os.umask(0o077)
 require(os.getuid()!=0,'user-only test')
 package=current(testing=True)
@@ -28,7 +29,7 @@ d.verify_app=validate
 d.capture=d.processes=d.run=d.inventory=d.loaded=d.control=d.observe=d.installed=reject
 admin.authorize=reject
 
-def exercise(incident):
+def exercise(incident,standalone,upgrade=False):
     global tmp
     with tempfile.TemporaryDirectory(dir=BUILD/'tests') as folder,contextlib.redirect_stdout(io.StringIO()):
         tmp=Path(folder)
@@ -59,10 +60,26 @@ def exercise(incident):
                         dict(name=EQ_OUTPUT,uid='EQMOutputCapture',scalar=.35,muted=False,alive=True,streams=1),
                         dict(name='builtin',uid='fixture.builtin',transport=BUILTIN,scalar=0,muted=True,
                              alive=True,streams=1)])
+        sample.update(console=os.getuid(), user=os.getuid(), agentLoaded=False, restoreLoaded=False, restore=[])
+        sample['legacyFiles']={str(EQ):'f'*64}
+        if standalone:
+            sample.update(dOut='fixture.display',eqMac=[],legacyFiles={})
+            sample['devices'].pop(1)
+        environment(sample)
+        for change in (dict(dOut='fixture.builtin'),dict(sOut='fixture.input'),
+                       dict(agentLoaded=True),dict(restoreLoaded=True)):
+            try:
+                environment(dict(sample,**change))
+                raise AssertionError('unexpected enrollment')
+            except RuntimeError:
+                pass
+        record=d.baseline_record(sample)
+        assert record['directBaseline']==standalone and (record['eqSHA'] is None)==standalone
+        assert record['helperSHA'] is None and record['plistSHA'] is None
         atomic(d.PRIVATE/'initial.json',sample)
         world=dict(registered=False,observed=False,visible=False,steps=[])
         d.virtual_present=lambda:world['visible']
-        d.environment=lambda s:None
+        d.environment=environment
         d.snapshot=lambda p:copy.deepcopy(sample)
         d.preflight=lambda p,save:copy.deepcopy(sample)
         d.inventory=lambda:copy.deepcopy(sample)
@@ -76,7 +93,17 @@ def exercise(incident):
             assert d.receipt()
             if incident=='receipt': raise RuntimeError('receipt')
         d.installed=installed
-        def change(new,action):
+        prior=tmp/'previous'
+        def change(new,action,existing=None):
+            if action=='replace':
+                assert upgrade and ((new,existing)==(package,prior) or (new,existing)==(prior,package))
+                world['steps'].append('upgrade' if new==package else 'rollback')
+                if incident=='cancel' and new==package: raise RuntimeError('cancel')
+                assert receipt.read_text()==sha(existing/'manifest.json')
+                receipt.write_text(sha(new/'manifest.json'))
+                world['visible']=True
+                if incident=='restart' and new==package: raise RuntimeError('restart')
+                return
             assert new==package
             world['steps'].append(action)
             if action=='install':
@@ -128,8 +155,24 @@ def exercise(incident):
             assert (exe,a,b)==('/bin/launchctl','print',GUI+'/'+DAILY)
             return 'program = '+str(d.EXECUTABLE)+'\npath = '+str(d.LOGIN)
         d.capture=capture_job
+        if upgrade:
+            for key in ('STATE','APP','LOGIN','HELP','loaded','processes','run','capture','verify_app'):
+                setattr(u,key,getattr(d,key))
+            u.verify=lambda p:m
+            prior.mkdir()
+            atomic(prior/'manifest.json',dict(build=prior.name))
+            d.HELP.mkdir()
+            d.PLIST.touch()
+            d.DRV.mkdir()
+            receipt.write_text(sha(prior/'manifest.json'))
+            d.STATE.mkdir(mode=0o700)
+            atomic(d.STATE/'sentinel',b'untouched')
+            d.copy_app()
         try:
-            d.install()
+            if upgrade:
+                u.replace(prior,sample)
+            else:
+                d.install()
             assert not incident and world['observed'] and world['registered'] and d.menu_ready()
             assert d.journal['step']=='menu-ready'
             assert not (d.STATE/'lease.json').exists()
@@ -137,15 +180,24 @@ def exercise(incident):
             d.uninstall()
             assert d.journal['step']=='removed'
         except RuntimeError as failure:
+            if upgrade:
+                assert incident and (d.STATE/'sentinel').read_bytes()==b'untouched',failure
+                assert d.LOGIN.is_file() and d.APP.is_dir() and not world['registered']
+                assert receipt.read_text()==sha(prior/'manifest.json')
+                assert world['steps']==(['upgrade'] if incident=='cancel' else ['upgrade','rollback'])
+                return
             assert incident and d.journal['step']=='restored',failure
             assert incident in ('bootstrap','ack') or incident==str(failure)
-        expected=['install']
+        expected=['upgrade' if upgrade else 'install']
         if incident=='restart': expected.append('restart')
         if incident!='cancel': expected.append('remove')
         assert world['steps']==expected and not d.receipt() and not world['visible']
-        assert not d.STATE.exists() and len(list(tmp.glob('DellAudio.history-*')))==1
+        assert not d.STATE.exists() and len(list(tmp.glob('DellAudio.history-*')))==(2 if upgrade else 1)
         assert not world['registered'] and not d.LOGIN.exists() and not d.APP.exists()
 
 for event in ['cancel','receipt','restart','eq-restart','observe','bootstrap','ack',None]:
-    exercise(event)
-print('PASS simulated clean install, uninstall and rollback, cancelled prompt, restart, B0, bootstrap and wrong PID failures; no commands run')
+    exercise(event,True)
+    exercise(event,False)
+    exercise(event,False,upgrade=True)
+print('PASS simulated upgrade and rollback of previous menu, login, receipt and state')
+print('PASS standalone and eqMac without helper, simulated clean install, uninstall and rollback, cancelled prompt, restart, B0, bootstrap and wrong PID failures; no commands run')

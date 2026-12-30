@@ -30,6 +30,7 @@ static int starts, instances;
 static AURenderCallbackStruct callback;
 static AudioUnitPropertyListenerProc listener;
 static void *context;
+static bool foreignAlert;
 static float data[1024];
 static char unitID;
 static AudioUnit unit = (AudioUnit)&unitID;
@@ -56,7 +57,7 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID obj, const AudioObjectProperty
     case kAudioHardwarePropertyDefaultOutputDevice:
         SEND((UInt32)(fault == MANUAL ? SPEAKER : VIRTUAL));
     case kAudioHardwarePropertyDefaultSystemOutputDevice:
-        SEND((UInt32)(fault == ALERT ? DISPLAY : VIRTUAL));
+        SEND((UInt32)(foreignAlert ? SPEAKER : fault == ALERT ? DISPLAY : VIRTUAL));
     case kAudioDevicePropertyDeviceUID: {
         CFStringRef name = obj == VIRTUAL                           ? CFSTR(VIRTUAL_UID)
                            : obj == DISPLAY && fault != FOREIGN_UID ? CFSTR(BOUND_UID)
@@ -198,7 +199,15 @@ int main(void) {
     for (fault = OK; fault <= SAMPLE_RATE; fault++) {
         Output o = {0};
         AudioDeviceID display, virt;
-        bool pass = read_route(&display, &virt, true);
+        if (fault == ALERT) {
+            assert(!read_route(&display, &virt, true, true));
+            assert(!read_route(&display, &virt, false, false));
+            assert(read_route(&display, &virt, false, true) && display == DISPLAY && virt == VIRTUAL);
+            foreignAlert = true;
+            assert(!read_route(&display, &virt, false, true));
+            foreignAlert = false;
+        }
+        bool pass = read_route(&display, &virt, true, false);
         bool valid = fault == OK || fault == PLANAR;
         assert(pass ==
                (valid || fault == FALLBACK_BEFORE || fault == FALLBACK_AFTER || fault == TOO_LARGE));

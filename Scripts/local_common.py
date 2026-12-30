@@ -27,6 +27,9 @@ GUI = 'gui/'+str(os.getuid())
 RESTORE = Path.home()/'Library/LaunchAgents'/(LEGACY+'.plist')
 ROLD = Path.home()/'Library/Application Support/DellAudioRestore/DellAudioRestore'
 EQ = Path('/Applications/eqMac.app/Contents/MacOS/eqMac')
+# Invalid as a cdhash. Keep it longer than Swift's inline string representation
+# so the standalone binding can also be audited in the signed executable.
+NO_EQ_PIN = 'DellAudio-no-eqMac-binding'
 DRV = Path('/Library/Audio/Plug-Ins/HAL/DellAudio.driver')
 HELP = Path('/Library/PrivilegedHelperTools')/LABEL
 PLIST = Path('/Library/LaunchDaemons')/(BROKER+'.plist')
@@ -135,16 +138,23 @@ def environment(snap):
     require(snap['console']==os.getuid()!=0 and snap['user']==os.getuid(),'console owner')
     require(snap['sOut']==t['uid'],'unexpected system alert output')
     old=device(snap,snap['dOut'])
-    require(old['name']==EQ_OUTPUT and old.get('scalar') is not None and old.get('muted') is not None,
-            'expected original eqMac output with volume and mute')
+    if old['uid']==t['uid']:
+        require(not snap['eqMac'],'quit eqMac or select its verified output first')
+    else:
+        require(old['uid']=='EQMOutputCapture' and old['name']==EQ_OUTPUT and
+                old.get('scalar') is not None and 0<=old['scalar']<=1 and type(old.get('muted')) is bool and
+                len(snap['eqMac'])==1 and 'T' not in snap['eqMac'][0]['state'] and
+                str(EQ) in snap['legacyFiles'],'expected original Dell or running eqMac with controls')
     builtins=[x for x in snap['devices'] if x.get('transport')==BUILTIN and x['streams']]
     require(len(builtins)==1 and all(x.get('muted') is True and x.get('scalar')==0 for x in builtins),
             'built-in output is not already muted at zero')
-    require(len(snap['eqMac'])==1 and 'T' not in snap['eqMac'][0]['state'] and
-            len(snap['restore'])==1 and snap['restoreLoaded'] and
-            len(snap['legacyFiles'])==3 and not snap['agentLoaded'],'unexpected legacy process state')
-    info=plistlib.loads(RESTORE.read_bytes())
-    require(info['Label']==LEGACY and info['ProgramArguments']==[str(ROLD)],'restore plist changed')
+    require(not snap['agentLoaded'],'legacy renderer active')
+    helper=[str(p) in snap['legacyFiles'] for p in (ROLD,RESTORE)]
+    if any(helper) or snap['restoreLoaded'] or snap['restore']:
+        require(all(helper) and len(snap['restore'])<=1 and bool(snap['restore'])==snap['restoreLoaded'],
+                'incomplete or unknown legacy helper')
+        info=plistlib.loads(RESTORE.read_bytes())
+        require(info['Label']==LEGACY and info['ProgramArguments']==[str(ROLD)],'restore plist changed')
     return t
 
 def protected():
@@ -180,6 +190,11 @@ def verify_app(bundle,m):
 
 def verify(package):
     m=json.loads((package/'manifest.json').read_text())
+    # Receipted builds predating the separate fixture directory lacked this flag.
+    if 'fixture' not in m:
+        require((PRIVATE/('prior-'+package.name)).read_text()==sha(package/'manifest.json'),
+                'unverified old release')
+        m['fixture']=False
     require(m.get('fixture') is (package.parent==BUILD/'fixtures') and
             package.parent in (BUILD/'fixtures',BUILD/'local'),'unexpected package type')
     require(set(m['files'])==set(FILES)|{'Control','Inspect','Identity','Untrusted','Measure'},'manifest differs')
@@ -211,9 +226,8 @@ def preflight(package,save=True):
     require(asid and capture(package/'Identity','--session').strip()==asid[1],
             'application and GUI audit sessions differ')
     require(hashlib.sha256(t['uid'].encode()).hexdigest()==m['targetSHA256'],'display UID changed')
-    old=device(s,s['dOut'])
-    print('PASS read-only preflight |',s['system'],'| eqMac',round(old['scalar']*100,2),'% mute',old['muted'],
-          '| alerts DELL U2725QE | 48 kHz stereo | builtin silent | legacy apps running | paths clear')
+    mode='standalone' if s['dOut']==t['uid'] else 'eqMac'
+    print('PASS read-only preflight |',s['system'],mode,'| alerts on Dell | stereo 48 kHz | builtin silent | paths clear')
     return s
 
 if __name__=='__main__':

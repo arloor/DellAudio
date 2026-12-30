@@ -8,6 +8,22 @@ import Darwin
         let scratch=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)
         let hash=CommandLine.arguments[2]
         let pid=Int32(CommandLine.arguments[3])!
+        if pid == 0 {
+            let standalone = Baseline(build:"none",user:getuid(),targetUID:"dell",eqUID:"EQMOutputCapture",
+                                      builtinUID:"builtin",eqLevel:.safe,eqSHA:nil,helperSHA:nil,
+                                      plistSHA:nil,receipt:String(repeating:"1",count:64))
+            precondition(standalone.matches(target:"dell",owner:getuid(),release:"none"))
+            let directory=scratch.appendingPathComponent("standalone")
+            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+            let ledger=try Ledger(directory:directory,build:"none")
+            let owner=Legacy(base:standalone,ledger:ledger,eqPin:"unbound")
+            try owner.claim(session:da_login_session(getuid()))
+            precondition(!owner.canReturn && ledger.value.ownsLegacy && !ledger.value.helper && ledger.value.eq==nil)
+            try owner.resumeHelper()
+            precondition(!ledger.value.ownsLegacy)
+            print("PASS real lease code without eqMac, helper, service or pins")
+            return
+        }
         let level=Level(scalar:0.36,muted:true)
         let base=try Baseline(build:"test", user:getuid(), targetUID:"dell",eqUID:"EQMOutputCapture",
                               builtinUID:"builtin",eqLevel:level,eqSHA:digest(URL(fileURLWithPath:Locations.eq)),

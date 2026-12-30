@@ -21,7 +21,7 @@ require(capture('lipo','-archs',exe).strip()=='arm64','menu architecture')
 require('runtime' in capture('codesign','-d','--verbose=4',app,stderr=sp.STDOUT),'menu hardened runtime missing')
 require(('cdhash H"'+m['app']+'"').encode() in (package/'Agent').read_bytes(),'agent not bound to controller')
 require(('cdhash H"'+m['agent']+'"').encode() in (package/'Broker').read_bytes(),'broker not bound to agent')
-require(m['eqPin'].encode() in exe.read_bytes(),'eqMac signature pin missing')
+require((m['eqPin'] or NO_EQ_PIN).encode() in exe.read_bytes(),'optional eqMac binding missing')
 require(m['appFiles'].keys()=={'Contents/MacOS/DellAudio','Contents/Info.plist','Contents/Resources/DellAudio.icns',
                                'Contents/_CodeSignature/CodeResources'},'unexpected signed application resources')
 require('OWNER_ASID' not in m['login'] and 'OWNER_UID' in m['login'],'login hardcoded')

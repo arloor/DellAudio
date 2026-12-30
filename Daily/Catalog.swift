@@ -8,16 +8,18 @@ struct Baseline: Codable {
     let eqUID: String
     let builtinUID: String
     let eqLevel: Level
-    let eqSHA: String
-    let helperSHA: String
-    let plistSHA: String
+    let eqSHA: String?
+    let helperSHA: String?
+    let plistSHA: String?
     let receipt: String
+    var directBaseline: Bool?
 
     func matches(target: String, owner: UInt32, release: String) -> Bool {
         build == release && user == owner && owner != 0 && targetUID == target &&
         eqUID == "EQMOutputCapture" && !builtinUID.isEmpty && eqLevel.valid &&
         Set([targetUID, builtinUID, virtualUID, eqUID]).count == 4 &&
-        [eqSHA, helperSHA, plistSHA, receipt].allSatisfy {
+        (helperSHA == nil) == (plistSHA == nil) &&
+        [eqSHA, helperSHA, plistSHA, receipt].compactMap { $0 }.allSatisfy {
             $0.count == 64 && $0.allSatisfy { $0.isHexDigit && !$0.isUppercase }
         }
     }
@@ -51,7 +53,7 @@ extension Inventory {
             guard let d = unique(uid) else { return .unknown }
             if uid == virtualUID { return d.isDriver ? .virtual : .unknown }
             if uid == b.targetUID { return .display }
-            if uid == b.eqUID, d.name == "DELL U2725QE (eqMac)" { return .eqMac }
+            if b.eqSHA != nil, uid == b.eqUID, d.name == "DELL U2725QE (eqMac)" { return .eqMac }
             if uid == b.builtinUID && d.transport == kAudioDeviceTransportTypeBuiltIn &&
                d.scalar == 0 && d.muted == true { return .quietBuiltin }
             return .foreign

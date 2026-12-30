@@ -11,7 +11,63 @@ final class ControlPlane {
         hal = hardware
     }
 
-    func current() -> Scene { hal.inventory().scene(base, login: hal.login()) }
+    private(set) var directSession: UInt32?
+    func scene(_ snap: Inventory, login: UInt32) -> Scene {
+        var s = snap.scene(base, login: login)
+        s.direct = directSession == login && s.alerts == .display
+        return s
+    }
+    func current() -> Scene { scene(hal.inventory(), login: hal.login()) }
+
+    // Only this serial executor writes sOut. Never issue an outstanding
+    // delayed "enable" that could run after a new mute or route event.
+    func notifications(direct: Bool, link: Link, level: Level) throws {
+        let snap = hal.inventory()
+        let s = scene(snap, login: hal.login())
+        try ensure(s.link == link && s.routed && s.available, "提示音未受控，设备已改变")
+        if !direct || level.quiet || s.controls?.quiet != false {
+            try retractNotifications()
+            return
+        }
+        if s.direct { return }
+        try ensure(s.alerts == .virtual && s.controls == level, "提示音切换前音量已变化")
+        directSession = link.session
+        do {
+            try hal.write(object: systemID, uid: base.targetUID, key: systemKey,
+                          scope: global, bits: link.physical)
+            try readback {
+                let after = self.current()
+                return after.direct || after.controls?.quiet != false || after.link != link ||
+                       after.output != .virtual || after.alerts != .virtual
+            }
+            let confirmed = current()
+            try ensure(confirmed.link == link && confirmed.direct && confirmed.routed,
+                       "提示音未受控，请检查系统声音设置")
+            if confirmed.controls?.quiet != false { try retractNotifications() }
+        } catch {
+            try? retractNotifications()
+            throw DailyFailure.reason("提示音未受控，已停止转发。请检查系统声音设置")
+        }
+    }
+
+    func retractNotifications() throws {
+        guard let session = directSession else { return }
+        let snap = hal.inventory()
+        guard snap.sOut == base.targetUID else {
+            directSession = nil
+            return
+        }
+        guard session == hal.login(), let v = snap.unique(virtualUID), v.isDriver else {
+            throw DailyFailure.reason("提示音未受控，虚拟设备或会话不可用")
+        }
+        do {
+            try hal.write(object: systemID, uid: virtualUID, key: systemKey, scope: global, bits: v.id)
+            try readback { self.hal.inventory().sOut == virtualUID }
+            directSession = nil
+        } catch {
+            throw DailyFailure.reason("提示音未受控，请检查系统提示音输出")
+        }
+    }
 
     private func readback(_ expectation: () -> Bool) throws {
         for _ in 0..<35 {
@@ -29,7 +85,7 @@ final class ControlPlane {
               (d.isDriver || (allowLegacy && uid == base.eqUID && d.name == "DELL U2725QE (eqMac)")),
               key == volumeKey || key == muteKey else { throw DailyFailure.reason("不能改动受保护设备") }
         if let active {
-            let s = snap.scene(base, login: login)
+            let s = scene(snap, login: login)
             try ensure(active == s.link && s.routed, "设备已切换，取消写入")
         }
         if key == muteKey && value == 0 {
@@ -85,10 +141,11 @@ final class ControlPlane {
 
     func take(_ expected: Scene, link: Link) throws {
         let before = hal.inventory()
-        let s = before.scene(base, login: hal.login())
+        let s = scene(before, login: hal.login())
         try ensure(s == expected && s.link == link && s.available, "切换期间设备已变化")
         try silence()
         try select(systemKey, virtualUID, from: before.sOut, link: link)
+        directSession = nil
         // macOS may also move the default when the two outputs followed each other.
         let after = hal.inventory()
         try ensure(after.sOut == virtualUID && (after.dOut == before.dOut || after.dOut == virtualUID),
@@ -115,6 +172,30 @@ final class ControlPlane {
         }
         let end = current()
         try ensure(end.routed && end.link == link && end.controls == value, "控件已改变")
+    }
+
+    // Called only after an explicit warning that direct output has no
+    // software gain. Never use physical output for error recovery.
+    func restoreDisplay() throws {
+        try retractNotifications()
+        let before = hal.inventory()
+        if before.dOut == virtualUID { try silence() }
+        for key in [defaultKey, systemKey] {
+            let snap = hal.inventory()
+            let previous = key == defaultKey ? snap.dOut : snap.sOut
+            guard previous == virtualUID else { continue }
+            guard hal.login() != 0, let d = snap.unique(base.targetUID), d.eligible,
+                  snap.unique(virtualUID)?.level == .safe else {
+                throw DailyFailure.reason("原戴尔离线或静音未确认，已取消直出")
+            }
+            try hal.write(object: systemID, uid: base.targetUID, key: key, scope: global, bits: d.id)
+            try readback {
+                let after = self.hal.inventory()
+                return (key == defaultKey ? after.dOut : after.sOut) == self.base.targetUID
+            }
+        }
+        let final = hal.inventory()
+        try ensure(final.dOut != virtualUID && final.sOut != virtualUID, "未能恢复原输出")
     }
 
     // A suspended eqMac may reclaim its endpoint immediately on SIGCONT.

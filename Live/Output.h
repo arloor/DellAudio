@@ -26,7 +26,7 @@ typedef struct {
 bool target_ok(AudioDeviceID id);
 bool virtual_ok(AudioDeviceID id, bool zero);
 bool read_controls(AudioDeviceID id, float *volume, uint32_t *muted);
-bool read_route(AudioDeviceID *target, AudioDeviceID *virt, bool zero);
+bool read_route(AudioDeviceID *target, AudioDeviceID *virt, bool zero, bool allowDirect);
 bool verify_output(Output *);
 bool open_output(Output *, Mapping *, AudioDeviceID);
 void discard_renderer(Output *);

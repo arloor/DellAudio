@@ -94,3 +94,7 @@ esac
             actor.send_signal(signal.SIGCONT)
             actor.terminate()
         actor.wait(timeout=4)
+    for artifact in (player,helper,plist,service):
+        artifact.unlink()
+    run(caller,lab,'unbound',0,timeout=10)
+    require(not service.exists(),'standalone exit registered a service')

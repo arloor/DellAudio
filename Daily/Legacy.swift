@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Darwin
 
 // Only fixed OS binaries and verified legacy artifacts are used here.
@@ -61,22 +62,35 @@ final class Legacy {
         return (LegacyPID(pid: pid, birth: birth), stopped != 0)
     }
 
+    var canReturn: Bool {
+        base.eqSHA != nil && FileManager.default.fileExists(atPath: Locations.eq)
+    }
+
+    private var helperAbsent: Bool {
+        !FileManager.default.fileExists(atPath: Locations.helper.path) &&
+        !FileManager.default.fileExists(atPath: Locations.helperPlist.path)
+    }
+
     func claim(session: UInt32) throws {
         try ensure(session != 0 && da_login_session(base.user) == session, "当前会话已改变")
-        try checkHelper()
+        let loaded = try helperLoaded()
+        if loaded { try checkHelper() }
         let id = da_owned_process(Locations.eq)
-        try ensure(id >= 0 && (try digest(URL(fileURLWithPath: Locations.eq))) == base.eqSHA,
-                   "eqMac 进程有歧义或文件已变化")
+        try ensure(id >= 0, "eqMac 进程有歧义")
+        if id > 0 {
+            try ensure(canReturn && (try digest(URL(fileURLWithPath: Locations.eq))) == base.eqSHA,
+                       "未绑定此 eqMac 版本，请先退出 eqMac")
+        }
         let running = id == 0 ? nil : try identify(id)
         if case let (mark, true)? = running {
             try ensure(ledger.value.eq == mark, "eqMac 已被其他程序暂停")
         }
         try ledger.update { record in
-            if record.session != session && record.eq != running?.0 { record.eq = nil }
+            if record.eq != running?.0 { record.eq = nil }
             record.session = session
             record.ownsLegacy = true
         }
-        if try helperLoaded() {
+        if loaded {
             try ledger.update { $0.helper = true }
             let (status, _) = try run("/bin/launchctl", ["bootout", service])
             try ensure(status == 0, "暂时停止旧登录服务失败")
@@ -115,10 +129,30 @@ final class Legacy {
         try ledger.update { $0.eq = nil }
     }
 
+    // Explicit menu request only. Never kill the app or act on a reused PID.
+    func quitPaused() throws {
+        guard let mark = ledger.value.eq, ledger.value.ownsLegacy,
+              da_login_session(base.user) == ledger.value.session,
+              da_owned_process(Locations.eq) == mark.pid,
+              let app = NSRunningApplication(processIdentifier: mark.pid),
+              app.bundleIdentifier == "com.bitgapp.eqmac", app.executableURL?.path == Locations.eq,
+              !app.isTerminated else { throw DailyFailure.reason("没有可安全退出的 eqMac 实例") }
+        let check = try identify(mark.pid)
+        try ensure(check.0 == mark && check.1, "原程序身份或状态变化")
+        try resumePaused()
+        try ensure(try identify(mark.pid).0 == mark && app.terminate(), "eqMac 拒绝退出，请手动检查")
+        for _ in 0..<80 {
+            if da_owned_process(Locations.eq) == 0 { return }
+            usleep(50_000)
+        }
+        throw DailyFailure.reason("eqMac 仍在运行，请手动检查")
+    }
+
     func resumeEQ(openIfMissing: Bool) throws {
         try resumePaused()
         let pid = da_owned_process(Locations.eq)
         try ensure(pid >= 0, "发现多个 eqMac 进程")
+        if pid != 0 { _ = try identify(pid) }
         if pid == 0 && openIfMissing {
             try ensure(try digest(URL(fileURLWithPath: Locations.eq)) == base.eqSHA, "eqMac 文件已变化")
             let (status, _) = try run("/usr/bin/open", ["-gj", "/Applications/eqMac.app"])
@@ -128,6 +162,10 @@ final class Legacy {
 
     func resumeHelper() throws {
         if ledger.value.helper {
+            if helperAbsent, try !helperLoaded() {
+                try ledger.update { $0.helper = false; $0.ownsLegacy = false }
+                return
+            }
             try checkHelper()
             if try !helperLoaded() {
                 let (status, _) = try run("/bin/launchctl", ["bootstrap", domain, Locations.helperPlist.path])

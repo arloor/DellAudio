@@ -93,10 +93,12 @@ final class AudioPanel: NSViewController {
     private let primary = NSButton()
     private let revert = NSButton()
     private let startup = NSSwitch()
+    private let bypass = NSSwitch()
+    private let closeEQ = NSButton()
     private let quit = NSButton()
 
     override func loadView() {
-        let canvas = PanelCanvas(frame: NSRect(x: 0, y: 0, width: 342, height: 361))
+        let canvas = PanelCanvas(frame: NSRect(x: 0, y: 0, width: 342, height: 406))
         view = canvas
         func put(_ item: NSView, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
             item.frame = NSRect(x: x, y: y, width: w, height: h)
@@ -165,19 +167,29 @@ final class AudioPanel: NSViewController {
         startup.action = #selector(autoStart)
         startup.setAccessibilityLabel("登录时启动 DellAudio")
         put(startup, 281, 265, 43, 24)
-        separator(303)
+        let notification = NSTextField(labelWithString: "系统提示音直通戴尔")
+        label(notification, 13, .medium)
+        put(notification, 18, 307, 246, 20)
+        bypass.target = self
+        bypass.action = #selector(alertMode)
+        bypass.toolTip = "媒体静音或音量为零时，系统提示音也静音"
+        bypass.setAccessibilityLabel("系统提示音直通戴尔")
+        put(bypass, 281, 305, 43, 24)
+        separator(345)
         let more = NSButton()
         action(more, "连接详情…", #selector(info))
         action(quit, "退出", #selector(quitApp))
-        for b in [more, quit] {
+        action(closeEQ, "退出 eqMac…", #selector(quitLegacy))
+        for b in [more, closeEQ, quit] {
             b.isBordered = false
             b.font = .systemFont(ofSize: 12, weight: .medium)
             b.contentTintColor = .secondaryLabelColor
         }
         more.alignment = .left
         quit.alignment = .right
-        put(more, 18, 315, 98, 30)
-        put(quit, 138, 315, 186, 30)
+        put(more, 18, 359, 77, 30)
+        put(closeEQ, 97, 359, 91, 30)
+        put(quit, 188, 359, 136, 30)
         render()
     }
 
@@ -196,7 +208,7 @@ final class AudioPanel: NSViewController {
         default: color = .controlAccentColor
         }
         badge.color = color
-        status.stringValue = m.stage.rawValue
+        status.stringValue = m.stage == .off && (!m.eqAvailable || m.independent) ? "未接管" : m.stage.rawValue
         status.textColor = color
         hint.stringValue = m.detail
         hint.toolTip = m.detail
@@ -216,11 +228,17 @@ final class AudioPanel: NSViewController {
         primary.title = m.primary
         primary.isEnabled = m.canResume
         primary.bezelColor = m.active || !m.canResume ? nil : .controlAccentColor
+        revert.title = m.eqAvailable ? "切回 eqMac" : "恢复戴尔直出…"
+        bypass.state = m.bypass ? .on : .off
+        bypass.isEnabled = m.active || (m.bypass && !m.first && ![.working, .inactive].contains(m.stage))
+        closeEQ.isHidden = !m.eqPaused || !m.active
         revert.isEnabled = (m.owns || m.recover) && ![.working, .inactive].contains(m.stage)
         if m.stage == .ready {
             note.stringValue = "请保持媒体暂停，启用后再播放"
         } else if m.unavailable {
             note.stringValue = "未进行接管，请查看连接详情"
+        } else if !m.eqAvailable && (m.owns || m.recover) {
+            note.stringValue = "直出不受软件音量控制，请先关闭音箱"
         } else if m.owns || m.recover {
             note.stringValue = m.originalMuted ? "切回前请暂停播放 · eqMac 将保持静音" :
                                "切回前请暂停播放 · eqMac 将恢复至 \(m.original)%"
@@ -229,7 +247,7 @@ final class AudioPanel: NSViewController {
         }
         startup.state = m.startup ? .on : .off
         startup.isEnabled = !m.unavailable && ![.working, .inactive].contains(m.stage)
-        quit.title = m.owns || m.recover ? "切回 eqMac 并退出" : "退出 DellAudio"
+        quit.title = m.owns || m.recover ? (m.eqAvailable && !m.independent ? "切回 eqMac 并退出" : "停止并退出") : "退出 DellAudio"
         quit.isEnabled = m.stage != .working && m.stage != .inactive
     }
 
@@ -240,21 +258,42 @@ final class AudioPanel: NSViewController {
     }
     @objc private func mainAction() {
         guard model.canResume else { return }
-        if model.recover { dispatch?(.rollback) }
+        if model.recover { rollback() }
         else if model.active || model.stage == .waiting { dispatch?(.pause) }
         else if model.stage == .ready { dispatch?(.audition) }
         else if model.first {
-            confirm?("开始静音检查？", "请暂停媒体并将外接音箱调低。检查会临时暂停 eqMac 和旧恢复服务，绑定原戴尔，并将媒体与提示音切到 DellAudio。检查后音量保持为零。", "开始检查", .firstUse)
+            confirm?("开始静音检查？", "请暂停媒体并将外接音箱调低。检查会绑定原戴尔，将媒体和提示音切到 DellAudio，并暂停已验证的旧音频程序。检查后音量保持为零。", "开始检查", .firstUse)
         } else { dispatch?(.resume) }
     }
-    @objc private func rollback() { dispatch?(.rollback) }
+    @objc private func alertMode() {
+        let enabled = bypass.state == .on
+        bypass.state = model.bypass ? .on : .off
+        if enabled {
+            confirm?("让系统提示音直达戴尔？", "提示音会跳过媒体音量，可能很响。请先调低音箱和系统提示音量。静音或音量为零时会切回虚拟设备，已经开始的声音可能仍会播放。", "开启直通", .bypass(true))
+        } else { dispatch?(.bypass(false)) }
+    }
+    @objc private func quitLegacy() {
+        confirm?("退出已暂停的 eqMac？", "请先暂停媒体并关闭音箱。将停止转发并请求 eqMac 正常退出。确认设备状态后可点恢复 DellAudio，仍保留切回 eqMac 的能力。", "退出 eqMac", .quitEQ)
+    }
+    @objc private func rollback() {
+        if model.eqAvailable { dispatch?(.rollback) }
+        else {
+            confirm?("恢复戴尔物理直出？", "请先暂停全部播放并关闭音箱。媒体和提示音直达显示器，可能以满音量播放。仅在确认外部音量安全后继续。", "已关闭音箱，恢复直出", .directReturn)
+        }
+    }
     @objc private func autoStart() {
         let on = startup.state == .on
         startup.state = model.startup ? .on : .off
-        if !on && (model.owns || model.recover || model.active) {
+        if !on && model.independent && (model.owns || model.recover || model.active) {
+            confirm?("关闭登录时启动？", "转发会暂停，虚拟输出保持静音。若希望恢复戴尔直出，请另行确认。", "暂停并关闭", .startup(false))
+        } else if !on && (model.owns || model.recover || model.active) {
             confirm?("关闭登录时启动？", "为避免下次登录后没有声音，将先切回 eqMac。请先暂停媒体并调低外接音箱。", "切回并关闭", .startup(false))
         } else { dispatch?(.startup(on)) }
     }
     @objc private func info() { diagnostics?() }
-    @objc private func quitApp() { dispatch?(.exit) }
+    @objc private func quitApp() {
+        if model.independent && (model.owns || model.recover) {
+            confirm?("停止并退出？", "将保持虚拟输出静音。若要卸载，请先回到菜单交还输出。", "保持静音并退出", .exit)
+        } else { dispatch?(.exit) }
+    }
 }

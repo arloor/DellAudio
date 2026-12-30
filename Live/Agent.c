@@ -57,7 +57,7 @@ static void finish(int code, const char *reason) {
 }
 static bool route(bool zero) {
     AudioDeviceID t = 0, v = 0;
-    return current_user() && read_route(&t, &v, zero) && t == physical && v == virtualDevice;
+    return current_user() && read_route(&t, &v, zero, approved && mode == LISTEN) && t == physical && v == virtualDevice;
 }
 static void accept_control(void) {
     uint8_t bytes[16] = {0};
@@ -292,7 +292,7 @@ int main(int argc, char **argv) {
             return 68;
     }
     if (mode != OBSERVE) {
-        if (!read_route(&physical, &virtualDevice, true))
+        if (!read_route(&physical, &virtualDevice, true, false))
             return 66;
         monitor_route();
     }
