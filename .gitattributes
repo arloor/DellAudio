@@ -1,0 +1,6 @@
+# Preserve the vendor archive byte-for-byte, including upstream whitespace.
+Vendor/AppleNullAudio/NullAudio.c -text -whitespace
+Vendor/AppleNullAudio/NullAudio-Info.plist -text -whitespace
+Vendor/AppleNullAudio/LICENSE.txt -text -whitespace
+Vendor/AppleNullAudio/README.md -text -whitespace
+*.png binary
