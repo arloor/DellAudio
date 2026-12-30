@@ -71,7 +71,8 @@ final class Controller {
         snapshot.automatic = ledger.automatic
         snapshot.active = policy.bound != nil && renderer.isRunning
         snapshot.first = !validStore && policy.wanted
-        snapshot.bypass = !saved.strict
+        snapshot.bypass = !saved.strict &&
+            (snapshot.alertsVirtual || (snapshot.alerts == .display && plane.directSession != nil))
         snapshot.stats = renderer.stats
         snapshot.physicalFrames = policy.bound?.frames ?? 0
         snapshot.canResume = ![.inactive, .working, .off].contains(snapshot.stage) &&
@@ -86,16 +87,23 @@ final class Controller {
         publish(state, info)
     }
 
+    private func updateRoutes(_ scene: Scene) {
+        snapshot.usesVirtual = scene.routed || scene.alerts == .virtual
+        snapshot.alerts = scene.alerts
+        snapshot.alertName = scene.alertName
+    }
+
     private func syncNotifications(_ link: Link) throws {
         guard !saved.strict else { return }
         let scene = plane.current()
-        snapshot.alertsVirtual = scene.alerts == .virtual
-        if !scene.direct && (plane.directSession != nil || !snapshot.alertsVirtual) {
+        updateRoutes(scene)
+        if !scene.direct && (plane.directSession != nil || scene.alerts != .virtual) {
             saved.strict = true
             try plane.retractNotifications()
             return
         }
         try plane.notifications(link: link, level: saved.level)
+        if scene.direct != (plane.directSession != nil) { updateRoutes(plane.current()) }
     }
 
     private func save(immediate: Bool) throws {
@@ -132,6 +140,7 @@ final class Controller {
            plane.hal.inventory().dOut == virtualUID { try? plane.silence() }
         do { try plane.retractNotifications() }
         catch { snapshot.lastIssue = error.localizedDescription }
+        if snapshot.bypass { updateRoutes(plane.current()) }
         renderer.stop()
     }
 
@@ -195,6 +204,8 @@ final class Controller {
             selection = DisplaySelection()
             policy.detached()
             stopOutput(silence: false)
+            snapshot.alerts = .unknown
+            snapshot.alertName = ""
             publish(.inactive, "只在已绑定用户的前台登录会话运行")
             schedule(now + 3)
             return
@@ -214,10 +225,9 @@ final class Controller {
             return
         }
 
-        snapshot.usesVirtual = scene.routed || scene.alerts == .virtual
+        updateRoutes(scene)
         let canSwitch = ledger.automatic && scene.canTakeOver
         snapshot.mediaReady = scene.available || canSwitch
-        snapshot.alertsVirtual = scene.alerts == .virtual
         let hint: String
         if scene.output == .display {
             hint = "戴尔正在直出，不受软件音量控制。请选择带 (DellAudio) 的输出。"
@@ -287,7 +297,11 @@ final class Controller {
                 if validStore { publish(.waiting, "保持选中 DellAudio，原戴尔重连后自动恢复") }
                 else { publish(.off, "请连接原戴尔显示器") }
             case .otherDevice:
-                publish(validStore ? .other : .off, hint)
+                if ledger.automatic && selection.limited && scene.output == .display {
+                    publish(.error, "输出切换过快，本次未接管。戴尔正在直出，请手动重试。")
+                } else {
+                    publish(validStore ? .other : .off, hint)
+                }
             case .format: publish(.working, "等待原设备的双声道 48 kHz 输出")
             case .service: publish(.working, "等待虚拟声卡和系统音频")
             case .retry: publish(.working, "正在重新建立安全连接")
@@ -371,8 +385,24 @@ final class Controller {
                 return
             case .bypass(let enabled):
                 if !enabled && validStore {
+                    if saved.strict {
+                        // A macOS-selected physical output has no owned session.
+                        // Don't let a stale menu click take over an independent device.
+                        guard snapshot.alerts == .display, let link = policy.bound,
+                              renderer.isRunning else { evaluate(); return }
+                        do { try plane.retractNotifications(manual: link) }
+                        catch {
+                            updateRoutes(plane.current())
+                            snapshot.lastIssue = "提示音切换失败，请检查系统声音设置"
+                            publish(nil, snapshot.lastIssue)
+                            return
+                        }
+                        evaluate()
+                        return
+                    }
                     saved.strict = true
                     try plane.retractNotifications()
+                    updateRoutes(plane.current())
                     try save(immediate: true)
                     if policy.bound != nil && renderer.isRunning { live() } else { publish() }
                     return

@@ -81,6 +81,7 @@ final class AudioPanel: NSViewController {
     var dispatch: ((UserAction) -> Void)?
     var confirm: ((String, String, String, UserAction) -> Void)?
     var updates: (() -> Void)?
+    var soundSettings: (() -> Void)?
     var uninstall: (() -> Void)?
     let updateButton = NSButton()
     var diagnostics: (() -> Void)?
@@ -97,11 +98,14 @@ final class AudioPanel: NSViewController {
     private let revert = NSButton()
     private let startup = NSSwitch()
     private let automatic = NSSwitch()
+    private let notification = NSTextField(labelWithString: "")
+    private let alertRoute = NSTextField(labelWithString: "")
+    private let soundButton = NSButton()
     private let bypass = NSSwitch()
     private let quit = NSButton()
 
     override func loadView() {
-        let canvas = PanelCanvas(frame: NSRect(x: 0, y: 0, width: 342, height: 446))
+        let canvas = PanelCanvas(frame: NSRect(x: 0, y: 0, width: 342, height: 462))
         view = canvas
         func put(_ item: NSView, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
             item.frame = NSRect(x: x, y: y, width: w, height: h)
@@ -178,15 +182,21 @@ final class AudioPanel: NSViewController {
         automatic.toolTip = "选中绑定的戴尔时切到 DellAudio。切换前可能短暂直出，暂停转发时不接管。"
         automatic.setAccessibilityLabel(takeover.stringValue)
         put(automatic, 281, 305, 43, 24)
-        let notification = NSTextField(labelWithString: "系统提示音直通戴尔")
         label(notification, 13, .medium)
-        put(notification, 18, 347, 246, 20)
+        put(notification, 18, 343, 216, 20)
+        label(alertRoute, 11, .regular, .secondaryLabelColor)
+        alertRoute.lineBreakMode = .byTruncatingTail
+        put(alertRoute, 18, 364, 218, 18)
+        action(soundButton, "声音设置…", #selector(openSoundSettings))
+        soundButton.isBordered = false
+        soundButton.alignment = .right
+        soundButton.contentTintColor = .controlAccentColor
+        put(soundButton, 241, 347, 83, 28)
         bypass.target = self
         bypass.action = #selector(alertMode)
-        bypass.toolTip = "仅当系统提示音选用 DellAudio 时可开启"
         bypass.setAccessibilityLabel("系统提示音直通戴尔")
-        put(bypass, 281, 345, 43, 24)
-        separator(385)
+        put(bypass, 281, 349, 43, 24)
+        separator(401)
         let more = NSButton()
         let remove = NSButton()
         action(more, "连接详情…", #selector(info))
@@ -201,10 +211,10 @@ final class AudioPanel: NSViewController {
         }
         more.alignment = .left
         quit.alignment = .right
-        put(more, 18, 399, 72, 30)
-        put(updateButton, 93, 399, 82, 30)
-        put(remove, 178, 399, 49, 30)
-        put(quit, 229, 399, 95, 30)
+        put(more, 18, 415, 72, 30)
+        put(updateButton, 93, 415, 82, 30)
+        put(remove, 178, 415, 49, 30)
+        put(quit, 229, 415, 95, 30)
         render()
     }
 
@@ -243,8 +253,16 @@ final class AudioPanel: NSViewController {
         primary.title = m.primary
         primary.isEnabled = m.canResume
         primary.bezelColor = m.active || !m.canResume ? nil : .controlAccentColor
-        bypass.state = m.bypass ? .on : .off
-        bypass.isEnabled = (m.active && m.alertsVirtual) || (m.bypass && !m.first && ![.working, .inactive].contains(m.stage))
+        notification.stringValue = m.canChangeAlerts ? "系统提示音直通戴尔" : "系统提示音"
+        alertRoute.stringValue = m.alertDescription
+        alertRoute.toolTip = m.alertDescription
+        alertRoute.frame.size.width = m.canChangeAlerts ? 252 : 218
+        soundButton.isHidden = m.canChangeAlerts
+        soundButton.isEnabled = !m.canChangeAlerts && m.stage != .inactive
+        bypass.isHidden = !m.canChangeAlerts
+        bypass.isEnabled = m.canChangeAlerts
+        bypass.state = m.directOn ? .on : .off
+        bypass.toolTip = m.directOn ? "关闭后系统提示音将通过 DellAudio 播放" : "开启后提示音将绕过媒体音量"
         revert.isEnabled = m.usesVirtual && ![.working, .inactive].contains(m.stage)
         if m.unavailable {
             note.stringValue = "未进行接管，请查看连接详情"
@@ -274,12 +292,14 @@ final class AudioPanel: NSViewController {
         else { dispatch?(.resume) }
     }
     @objc private func alertMode() {
+        guard model.canChangeAlerts else { return }
         let enabled = bypass.state == .on
-        bypass.state = model.bypass ? .on : .off
+        bypass.state = model.directOn ? .on : .off
         if enabled {
             confirm?("让系统提示音直达戴尔？", "提示音会跳过媒体音量，可能很响。请先调低音箱和系统提示音量。静音或音量为零时会切回虚拟设备，已经开始的声音可能仍会播放。", "开启直通", .bypass(true))
         } else { dispatch?(.bypass(false)) }
     }
+    @objc private func openSoundSettings() { soundSettings?() }
     @objc private func restoreDisplay() {
         confirm?("恢复戴尔物理直出？", "请先暂停全部播放并关闭音箱。此操作会关闭自动接管，当前选用 DellAudio 的输出将直达显示器，可能以满音量播放。", "已关闭音箱，恢复直出", .directReturn)
     }

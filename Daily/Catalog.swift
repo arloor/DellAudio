@@ -51,6 +51,7 @@ extension Inventory {
             key = Link(physical: display.id, virtual: v.id, frames: frames, session: login)
         }
         return Scene(login: login, targetPresent: present, link: key,
-                     output: role(dOut), alerts: role(sOut), controls: v?.isDriver == true ? v?.level : nil)
+                     output: role(dOut), alerts: role(sOut), controls: v?.isDriver == true ? v?.level : nil,
+                     alertName: unique(sOut)?.name ?? "")
     }
 }

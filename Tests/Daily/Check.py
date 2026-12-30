@@ -75,7 +75,7 @@ def isolated(name,files,extra=()):
 inputs=['Service/StateStore.swift','Live/Inspect.swift','Daily/Policy.swift','Daily/Presentation.swift',
         'Daily/Catalog.swift','Daily/ControlPlane.swift','Daily/Controller.swift','Daily/Files.swift',
         'Tests/Daily/Fixtures.swift','Tests/Daily/Main.swift']
-isolated('PanelTest',['Daily/Menu.swift','Daily/Presentation.swift','Tests/Daily/Panel.swift'])
+isolated('PanelTest',['Daily/Menu.swift','Daily/Policy.swift','Daily/Presentation.swift','Tests/Daily/Panel.swift'])
 isolated('ControllerTest',inputs)
 run('/usr/bin/python3','-B','Tests/Daily/Interop.py',timeout=75)
 run('/usr/bin/python3','-B','Tests/Daily/Installation.py',timeout=25)

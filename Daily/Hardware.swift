@@ -42,6 +42,13 @@ final class Hardware {
              (key == defaultKey && (uid == Build.targetUID || link != nil)))
         let changeControl = object != systemID && uid == virtualUID && scope == output && (key == muteKey || key == volumeKey)
         try ensure(changeDefault || changeControl, "无效音频操作")
+        if key == systemKey {
+            let source = uid == virtualUID ? Build.targetUID : virtualUID
+            guard let current = read(systemID, systemKey, UInt32(0)),
+                  string(current, kAudioDevicePropertyDeviceUID) == source else {
+                throw DailyFailure.reason("系统提示音已改选其他设备")
+            }
+        }
         var address = AudioObjectPropertyAddress(mSelector: key, mScope: scope, mElement: 0)
         var data = bits
         let rc = AudioObjectSetPropertyData(object, &address, 0, nil, 4, &data)

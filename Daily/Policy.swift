@@ -22,6 +22,7 @@ struct Scene: Equatable {
     var controls: Level?
 
     var direct = false
+    var alertName = ""
     var routed: Bool { output == .virtual }
     // An independent system sound device is not part of the media binding.
     func sameMedia(as other: Scene) -> Bool {
@@ -42,15 +43,23 @@ struct Scene: Equatable {
 struct DisplaySelection {
     private var armed = false
     private var attempts = [Double]()
+    private(set) var limited = false
 
     mutating func observe(_ scene: Scene, explicit: Bool, at now: Double) -> Link? {
-        if explicit || scene.routed || scene.output == .foreign || !scene.targetPresent { armed = true }
+        if explicit || scene.routed || scene.output == .foreign || !scene.targetPresent {
+            armed = true
+            limited = false
+        }
         guard armed, scene.canTakeOver else { return nil }
         armed = false
+        if explicit { return scene.link }
         // A rejected write or a flurry of callbacks must not become a route
         // tug-of-war with another audio manager. Never schedule a retry.
         attempts.removeAll { now - $0 >= 3 }
-        guard explicit || attempts.count < 2 else { return nil }
+        if attempts.count >= 10 {
+            limited = true
+            return nil
+        }
         attempts.append(now)
         return scene.link
     }

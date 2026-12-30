@@ -21,7 +21,30 @@ struct MenuState: Equatable {
     var first = true
     var usesVirtual = false
     var mediaReady = false
-    var alertsVirtual = false
+    var alerts: Destination = .unknown
+    var alertName = ""
+    var alertsVirtual: Bool { alerts == .virtual }
+    // A display selected in macOS is direct, but is not ours to retract on mute.
+    var directOn: Bool { alerts == .display || (alertsVirtual && bypass) }
+    var canChangeAlerts: Bool {
+        !unavailable && stage != .working && stage != .inactive &&
+        ((active && (alertsVirtual || alerts == .display)) || (bypass && alertsVirtual && !first))
+    }
+    var alertDescription: String {
+        switch alerts {
+        case .display:
+            return (alertName.isEmpty ? "戴尔显示器" : alertName) +
+                (bypass ? " · 直通，跟随静音" : " · 直出，不跟随静音")
+        case .virtual:
+            if bypass && !active { return "DellAudio · 转发恢复后按音量直通" }
+            if bypass && level.quiet { return "DellAudio · 恢复音量后直通" }
+            return active ? "DellAudio · 跟随媒体音量" : "DellAudio · 未转发"
+        case .foreign:
+            return "独立输出 · " + (alertName.isEmpty ? "其他设备" : alertName)
+        case .unknown:
+            return "暂时无法识别提示音输出"
+        }
+    }
     var active = false
     var canResume = false
     var unavailable = false

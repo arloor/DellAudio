@@ -15,6 +15,18 @@ private func policyCases() {
     var s = Scene(login: 44, targetPresent: true,
                   link: Link(physical: 10, virtual: 23, frames: 512, session: 44),
                   output: .virtual, alerts: .virtual, controls: .safe)
+    var selection = DisplaySelection()
+    var physical = s
+    physical.output = .display
+    for i in 0..<11 {
+        let t = Double(i) / 10
+        _ = selection.observe(s, explicit: false, at: t)
+        let link = selection.observe(physical, explicit: false, at: t)
+        precondition(link == (i < 10 ? s.link : nil) && selection.limited == (i == 10))
+    }
+    precondition(selection.observe(physical, explicit: false, at: 2.99) == nil && selection.limited)
+    _ = selection.observe(s, explicit: false, at: 3)
+    precondition(selection.observe(physical, explicit: false, at: 3) == s.link && !selection.limited)
     var p = DailyPolicy(wanted: true)
     var original = s
     var token = bind(&p,s,0)
@@ -174,13 +186,23 @@ private func takeoverCases(_ dir: URL) throws {
     precondition(h.dOut == virtualUID && !engine.isRunning)
     connected(remembered)
     precondition(engine.starts == 2 && h.takeoverAttempts == 2)
+    // The first attempt was an explicit switch-on, followed by one automatic selection.
+    for i in 2...10 {
+        change { h.dOut = dell }
+        precondition(h.dOut == virtualUID && h.takeoverAttempts == i + 1)
+    }
     change { h.dOut = dell }
     for _ in 0..<10 { change {} }
-    precondition(h.takeoverAttempts == 2 && h.dOut == dell && !engine.isRunning)
+    precondition(h.takeoverAttempts == 11 && h.dOut == dell && !engine.isRunning)
+    precondition(status.stage == .error && status.detail.contains("切换过快") && status.canResume)
+    c.send(.resume)
+    connected(remembered)
+    let beforePause = h.takeoverAttempts
+    precondition(beforePause == 12)
     c.send(.pause)
     change { h.dOut = phones }
     change { h.dOut = dell }
-    precondition(status.stage == .held && status.canResume && h.takeoverAttempts == 2)
+    precondition(status.stage == .held && status.canResume && h.takeoverAttempts == beforePause)
     c.send(.resume)
     connected(remembered)
     c.send(.automatic(false))
@@ -193,45 +215,47 @@ private func takeoverCases(_ dir: URL) throws {
     precondition(!reopened.automatic && reopened.value.approved)
     change { h.dOut = phones }
     change { h.dOut = dell }
-    precondition(h.dOut == dell && h.takeoverAttempts == 3)
+    precondition(h.dOut == dell && h.takeoverAttempts == beforePause + 1)
     c.send(.automatic(true))
     connected(remembered)
     let done = DispatchSemaphore(value: 0)
     c.systemExit { done.signal() }
     precondition(done.wait(timeout: .now()+2) == .success)
+    precondition(h.takeoverAttempts == beforePause + 2)
+    h.takeoverAttempts = 0
     h.dOut = dell
     c = try launch()
     c.send(.refresh)
     change { h.sOut = speaker }
-    precondition(status.automatic && h.dOut == dell && h.takeoverAttempts == 4)
+    precondition(status.automatic && h.dOut == dell && h.takeoverAttempts == 0)
     change { h.dOut = phones; h.device = 0 }
     change { h.device = 181 }
-    precondition(h.dOut == phones && h.takeoverAttempts == 4)
+    precondition(h.dOut == phones && h.takeoverAttempts == 0)
     change { h.deviceUID = "same-name"; h.dOut = h.deviceUID }
     change { h.deviceUID = dell; h.dOut = dell; h.duplicate = true }
     change { h.duplicate = false; h.badDriver = true }
     change { h.badDriver = false; h.rate = 44100 }
-    precondition(h.takeoverAttempts == 4)
+    precondition(h.takeoverAttempts == 0)
     change { h.rate = 48000; h.delayTakeover = true }
     q.sync { precondition(h.dOut == virtualUID && !status.active); h.delayTakeover = false }
     connected(remembered)
-    precondition(h.takeoverAttempts == 5 && h.sOut == speaker)
+    precondition(h.takeoverAttempts == 1 && h.sOut == speaker)
     change { h.dOut = phones; h.device = 0 }
     change { h.dOut = dell }
     change { h.device = 182; h.switchAfterWrite = true }
-    precondition(h.dOut == phones && h.takeoverAttempts == 6 && !engine.isRunning)
+    precondition(h.dOut == phones && h.takeoverAttempts == 2 && !engine.isRunning)
     change { h.user = 0; h.dOut = dell }
-    precondition(status.stage == .inactive && h.takeoverAttempts == 6)
+    precondition(status.stage == .inactive && h.takeoverAttempts == 2)
     change { h.user = 123; h.dOut = phones }
     change { h.reject = defaultKey; h.dOut = dell }
     change { h.reject = nil }
     c.send(.refresh)
     for _ in 0..<10 { change {} }
-    precondition(h.dOut == dell && h.takeoverAttempts == 7 && !engine.isRunning)
+    precondition(h.dOut == dell && h.takeoverAttempts == 3 && !engine.isRunning)
     change { h.dOut = speaker }
     change { h.ignoreTakeover = true; h.dOut = dell }
     change { h.ignoreTakeover = false }
-    precondition(h.dOut == dell && h.takeoverAttempts == 8 && !engine.isRunning)
+    precondition(h.dOut == dell && h.takeoverAttempts == 4 && !engine.isRunning)
     let plane = ControlPlane(sample,h)
     let stale = plane.current().link!
     h.user += 1
@@ -240,7 +264,7 @@ private func takeoverCases(_ dir: URL) throws {
     requireError { try plane.takeOver(stale) }
     h.device -= 1; h.dOut = phones
     requireError { try plane.takeOver(stale) }
-    precondition(h.takeoverAttempts == 8 && h.writes.allSatisfy { !$0.hasSuffix(".\(systemKey)") })
+    precondition(h.takeoverAttempts == 4 && h.writes.allSatisfy { !$0.hasSuffix(".\(systemKey)") })
     c.send(.exit)
     q.sync {}
     print("PASS display takeover: install guard, first-use preference, 5%, rebind, pause, direct return, KVM, independent alerts, conflicts and rejected/unconfirmed writes")
@@ -344,19 +368,45 @@ private func stateCases(_ dir: URL) throws {
         precondition(!status.first && leg.value.approved && StateStore(directory: folder).load()?.level == h.v)
         print("PASS automatic first selection at 5%, canceled selection and missing display never start playback")
         precondition(!status.bypass && !status.alertsVirtual && h.sOut == speaker)
+        precondition(status.alerts == .foreign && status.alertDescription.contains("Speaker"))
         c.send(.bypass(true))
         q.sync { precondition(!status.bypass && h.sOut == speaker && engine.isRunning) }
-        q.sync { h.sOut = virtualUID }
+        q.sync { h.sOut = dell }
+        c.post(.topology)
+        q.sync { precondition(status.directOn && !status.bypass && status.canChangeAlerts) }
+        c.send(.toggleMute)
+        q.sync { precondition(h.sOut == dell && h.v.muted && status.alertDescription.contains("不跟随静音")) }
+        c.send(.toggleMute)
+        q.sync { h.sOut = phones }
+        c.send(.bypass(false))
+        q.sync {
+            precondition(h.sOut == phones && status.alertDescription.contains("Headphones"))
+            h.sOut = dell
+            h.reject = systemKey
+        }
+        c.post(.topology)
+        c.send(.bypass(false))
+        q.sync {
+            precondition(h.sOut == dell && status.directOn && status.active && engine.isRunning)
+            h.reject = nil
+        }
+        c.send(.bypass(false))
+        q.sync {
+            precondition(status.alertsVirtual && !status.directOn && h.sOut == virtualUID)
+            precondition(h.dOut == virtualUID && h.v.scalar == 0.05 && !h.v.muted && engine.starts == 1)
+        }
+        print("PASS external display alerts: actual switch, independent mute, stale click, failed write, manual return without media restart")
         c.post(.topology)
         q.sync { precondition(status.alertsVirtual) }
         let starts = engine.starts
         c.send(.bypass(true))
         q.sync {}
-        precondition(status.bypass && h.sOut == dell && h.dOut == virtualUID)
+        precondition(status.bypass && status.alerts == .display && h.sOut == dell && h.dOut == virtualUID)
         for _ in 0..<24 {
             c.send(.toggleMute)
             q.sync {}
             precondition(h.v.muted && h.sOut == virtualUID && status.stage == .muted)
+            precondition(status.alertsVirtual && status.directOn && status.alertDescription.contains("恢复音量"))
             c.send(.toggleMute)
             q.sync {}
             precondition(h.sOut == dell && !h.v.muted && status.stage == .live)
@@ -526,6 +576,7 @@ private func stateCases(_ dir: URL) throws {
         c.post(.topology)
         q.sync {
             precondition(h.sOut == phones && !status.bypass && !status.alertsVirtual && engine.isRunning)
+            precondition(status.alertDescription.contains("Headphones") && !status.canChangeAlerts)
             h.sOut = virtualUID
         }
         c.post(.topology)

@@ -55,6 +55,14 @@ private func installedController() throws -> Controller {
         popover.animates = true
         refresh(MenuState())
         panel.diagnostics = { [weak self] in self?.details() }
+        panel.soundSettings = { [weak self] in
+            self?.popover.performClose(nil)
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension"),
+               !NSWorkspace.shared.open(url) {
+                self?.dialog("无法打开声音设置", "请在系统设置 → 声音中更改“播放声效的设备”。",
+                             ok: "返回", input: nil)
+            }
+        }
         // Keep recovery accessible even if a previous removal already retired
         // the broker and installedController() cannot start a session.
         panel.uninstall = { [weak self] in self?.uninstall() }

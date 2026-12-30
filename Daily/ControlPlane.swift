@@ -65,14 +65,21 @@ final class ControlPlane {
         }
     }
 
-    func retractNotifications() throws {
-        guard let session = directSession else { return }
+    // Only a switch-off in the menu may reclaim a display selected outside
+    // DellAudio. Automatic mute/stop always requires an owned directSession.
+    func retractNotifications(manual link: Link? = nil) throws {
+        guard let session = directSession ?? link?.session else { return }
         let snap = hal.inventory()
         guard snap.sOut == base.targetUID else {
             directSession = nil
             return
         }
-        guard session == hal.login(), let v = snap.unique(virtualUID), v.isDriver else {
+        let login = hal.login()
+        if let link {
+            let s = scene(snap, login: login)
+            try ensure(s.available && s.link == link && s.alerts == .display, "提示音或媒体设备已改变")
+        }
+        guard session == login, let v = snap.unique(virtualUID), v.isDriver else {
             throw DailyFailure.reason("提示音未受控，虚拟设备或会话不可用")
         }
         do {

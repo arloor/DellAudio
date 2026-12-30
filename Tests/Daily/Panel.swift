@@ -23,12 +23,13 @@ private final class Backdrop: NSView {
         panel.dispatch = { action in inputs.append(String(describing: action)) }
         panel.confirm = { _,_,_, action in inputs.append("confirm \(action)") }
         panel.uninstall = { inputs.append("uninstall") }
+        panel.soundSettings = { inputs.append("soundSettings") }
         let modes: [(Stage, String)] = [(.live,"媒体 · 48 kHz · 立体声"),(.waiting,"保持选中 DellAudio，原戴尔重连后自动恢复"),
                                         (.muted,"媒体 · 48 kHz · 立体声"),
                                         (.off,"请在系统声音设置中选择 \(Build.targetName) (DellAudio) 作为输出"),
                                         (.held,"转发已停止，保留音量和静音设置"),(.working,"正在核对设备与路由"),
                                         (.inactive,"只在已绑定用户的前台登录会话运行"),(.other,"已停止转发，重新选择 DellAudio 后自动恢复"),
-                                        (.error,"设备未就绪，请检查连接后重试"),
+                                        (.error,"输出切换过快，本次未接管。戴尔正在直出，请手动重试。"),
                                         (.zero,"媒体 · 48 kHz · 立体声")]
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -44,13 +45,17 @@ private final class Backdrop: NSView {
                 m.startup = true
                 m.bypass = false
                 m.usesVirtual = ![.other,.off].contains(stage)
-                m.alertsVirtual = m.active
+                m.alerts = stage == .muted ? .display : (m.active ? .virtual : .foreign)
+                m.alertName = m.alerts == .display ? Build.targetName : "MacBook Pro 扬声器"
                 m.first = stage == .off
                 m.level = m.first ? Level(scalar: 0.05, muted: false) : Level(scalar: stage == .zero ? 0 : 0.375, muted: stage == .muted)
                 m.canResume = ![.inactive,.working,.off].contains(stage)
                 panel.model = m
                 window.displayIfNeeded()
                 precondition(view.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == Build.targetName })
+                precondition(view.subviews.compactMap { $0 as? NSTextField }.contains {
+                    $0.stringValue == m.alertDescription && $0.intrinsicContentSize.width <= $0.frame.width + 1
+                })
                 let buttons = view.subviews.compactMap { $0 as? NSButton }
                 let primary = buttons.first { $0.title == m.primary }!
                 let rollback = buttons.first { $0.title == "恢复戴尔直出…" }!
@@ -84,7 +89,7 @@ private final class Backdrop: NSView {
         var independent = MenuState()
         independent.stage = .live
         independent.active = true
-        independent.alertsVirtual = true
+        independent.alerts = .virtual
         independent.usesVirtual = true
         panel.model = independent
         let controls = view.subviews.compactMap { $0 as? NSSwitch }
@@ -105,11 +110,23 @@ private final class Backdrop: NSView {
         independent.unavailable = false
         panel.model = independent
         let alerts = controls[2]
-        precondition(alerts.isEnabled)
-        independent.alertsVirtual = false
+        let settings = view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "声音设置…" }!
+        precondition(alerts.isEnabled && alerts.state == .off && settings.isHidden)
+        independent.alerts = .foreign
+        independent.alertName = "Wireless Headphones " + String(repeating: "A", count: 60)
         panel.model = independent
-        precondition(!alerts.isEnabled)
-        independent.alertsVirtual = true
+        precondition(!alerts.isEnabled && alerts.isHidden && !settings.isHidden && settings.isEnabled)
+        precondition(view.subviews.contains { $0.toolTip?.contains(independent.alertName) == true })
+        _ = settings.sendAction(settings.action, to: settings.target)
+        precondition(inputs.last == "soundSettings")
+        independent.alerts = .display
+        independent.alertName = Build.targetName
+        panel.model = independent
+        precondition(alerts.isEnabled && alerts.state == .on && settings.isHidden)
+        alerts.state = .off
+        _ = alerts.sendAction(alerts.action, to: alerts.target)
+        precondition(inputs.last == "bypass(false)" && alerts.state == .on)
+        independent.alerts = .virtual
         panel.model = independent
         alerts.state = .on
         _ = alerts.sendAction(alerts.action, to: alerts.target)
